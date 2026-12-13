@@ -78,6 +78,10 @@ export const HISTORY_MAX_AGE_DAYS = 7;
 export const BOND_MATURITY_NOTICE_DAYS = 30;
 /** A capex due within this many days that counts on selling, or is short, is a to-do. */
 export const CAPEX_SELL_NOTICE_DAYS = 60;
+/** Cash a capex holds in its YNAB category from this amount (€) on is worth putting in a bond. */
+export const CAPEX_CASH_INVESTABLE = 1000;
+/** A capex closer than this (days) is left as cash: no bond worth buying matures before it. */
+export const CAPEX_CASH_MIN_DAYS = 90;
 
 const DAY = 86_400_000;
 const ageDays = (iso: string | null | undefined, now: Date) => iso ? (now.getTime() - new Date(iso).getTime()) / DAY : Infinity;
@@ -338,6 +342,39 @@ export const detectCapex = (input: {
         });
     });
     return out;
+};
+
+/**
+ * Capex holding at least CAPEX_CASH_INVESTABLE as cash in its YNAB category,
+ * far enough from its date: that cash can earn a coupon in a bond maturing
+ * just before it. Bonds already planned for it (virtual, not bought yet) will
+ * be bought with that cash, so they are left out; so is what goes beyond the
+ * target. Once the money leaves YNAB for the broker the to-do goes away.
+ */
+export const detectCapexCash = (input: {
+    goals: YnabGoal[];
+    allocations: YnabGoalAllocation[];
+    virtualBonds: VirtualBond[];
+    now: Date;
+}): OperationTodo[] => {
+    const horizon = isoDay(new Date(input.now.getTime() + CAPEX_CASH_MIN_DAYS * DAY));
+    return input.goals.filter(g => !g.archived && (g.cashCoverage || 0) >= CAPEX_CASH_INVESTABLE).flatMap((g): OperationTodo[] => {
+        const date = g.targetDate?.slice(0, 10);
+        if (!date || date < horizon) return [];
+        const planned = input.allocations
+            .filter(a => a.ynabGoalId === g.id && a.amount > 0 && a.ticker && isVirtualBondTicker(a.ticker))
+            .filter(a => !input.virtualBonds.find(b => getVirtualBondTicker(b.id) === a.ticker)?.resolvedIsin)
+            .reduce((s, a) => s + a.amount, 0);
+        let investable = g.cashCoverage - planned;
+        if ((g.targetAmount ?? 0) > 0) investable = Math.min(investable, g.targetAmount!);
+        if (investable < CAPEX_CASH_INVESTABLE) return [];
+        return [{
+            key: `capex-cash:${g.id}`, kind: 'capex-cash', goalId: g.id, dueDate: date, amount: Math.round(investable),
+            urgency: 'info',
+            title: `${g.name}: ${eur0(investable)} of YNAB cash investable in a bond`,
+            detail: `${eur0(g.cashCoverage)} held as cash in YNAB${planned > 0.5 ? ` (${eur0(planned)} already planned on a bond)` : ''}: a bond maturing before ${date} pays a coupon on it and gives it back in time`,
+        }];
+    });
 };
 
 /** Virtual bonds with cash parked on them: the real bond is to be chosen and bought. */

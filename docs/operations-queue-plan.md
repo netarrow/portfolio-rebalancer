@@ -28,6 +28,7 @@ every view keeps its own buttons; the page reuses their functions and modals.
 | Rebalance (Full / Buy only) | `computeFullRebalance` / `computeBuyOnly`, moved from the Dashboard to `utils/rebalanceOrders.ts` unchanged | review the orders (editable quantity and price) → `addTransactionsBulk` |
 | Capex categories in YNAB (note / [Invested]) | `capexNotesOutOfDate` | `CapexNotesModal` |
 | Capex that needs a bond | `capexBondMatch(...).needsSearch` | `CapexBondModal` |
+| Capex with ≥ €1,000 cash in YNAB, dated ≥ 90 days out | `detectCapexCash` (cash − virtual bonds already planned for it, capped at the target) | `CapexBondModal` on that cash |
 | Virtual bond to concretize | unresolved virtual bond with parked cash, or maturity near | `ConcretizeModal` → `concretizeVirtualBond` |
 | YNAB Writeback moves / revaluation | `suggestReassignments`, `buildRevaluationPreview` (YNAB accounts read on demand) | `CapexSyncModal`, `RevalueModal` |
 | Planned capex not synced for a week | `ynabConfig.lastGoalsSyncAt` | `useCapexSync` |

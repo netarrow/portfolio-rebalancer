@@ -364,6 +364,9 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
                 const m = capexBondMatch(activeGoal, ynabGoalAllocations, effectiveAssetSettings, virtualBonds, ladder.goals.get(activeGoal.id));
                 return <CapexBondModal goal={activeGoal} gap={m.toMatch} plannedIncluded currencyIso={currencyIso} onClose={closeAndSettle} />;
             })()}
+            {active?.kind === 'capex-cash' && activeGoal && (
+                <CapexBondModal goal={activeGoal} gap={active.amount ?? 0} plannedIncluded currencyIso={currencyIso} onClose={closeAndSettle} />
+            )}
             {active?.kind === 'virtual-bond' && activeBond && (
                 <ConcretizeModal
                     bond={activeBond}
@@ -435,6 +438,7 @@ const settledDetail = (t: OperationTodo): string => {
         case 'pac': return `Instalment of ${t.dueDate} registered`;
         case 'capex-notes': return 'Capex categories updated in YNAB';
         case 'capex-bond': return 'Bond chosen for the capex';
+        case 'capex-cash': return 'Bond planned for the capex cash';
         case 'capex-sync': return 'Planned capex synced from YNAB';
         default: return 'Done';
     }
@@ -456,6 +460,7 @@ const actionLabel = (t: OperationTodo): string => {
         case 'rebalance': return 'Review orders…';
         case 'capex-notes': return 'Update YNAB…';
         case 'capex-bond': return 'Find bond…';
+        case 'capex-cash': return 'Find bond…';
         case 'virtual-bond': return 'Concretize…';
         case 'ynab-writeback': return 'Update YNAB…';
         case 'ynab-revalue': return 'Revalue…';

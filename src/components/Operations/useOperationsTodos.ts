@@ -3,7 +3,7 @@ import { usePortfolio } from '../../context/PortfolioContext';
 import { isVirtualBondTicker } from '../../types';
 import { calculateAssets, isCashTicker, isGroupKey } from '../../utils/portfolioCalculations';
 import {
-    detectBondMaturities, detectBrokerCash, detectCapex, detectCapexMatching, detectCapexSelling, detectFreeBrokerCash, detectFreeBuyPromos,
+    detectBondMaturities, detectBrokerCash, detectCapex, detectCapexCash, detectCapexMatching, detectCapexSelling, detectFreeBrokerCash, detectFreeBuyPromos,
     detectGoalFlows, detectLiquidity, detectPac, detectPriceHistory, detectPrices, detectRebalance, detectRelocationQueue, detectSyncs,
     crossBrokerCash, detectSinkingFunds, detectVirtualBonds, visibleTodos, type OperationTodo,
 } from '../../utils/operationsQueue';
@@ -23,7 +23,7 @@ export const OPERATION_ICON: Record<OperationTodo['kind'], string> = {
     prices: '💱', liquidity: '🏦', 'broker-cash': '💶', pac: '📊', rebalance: '⚖️', 'capex-notes': '🧾', 'capex-bond': '🔎',
     'virtual-bond': '🧩', 'ynab-writeback': '🔁', 'ynab-revalue': '📈', 'capex-sync': '↻', backup: '☁️',
     'goal-flows': '🔀', 'relocation-queue': '📦', 'capex-match': '🎯', 'price-history': '📉', 'bond-maturity': '📅',
-    'free-buy': '🎁', 'capex-sell': '💸', 'sinking-fund': '🪣',
+    'free-buy': '🎁', 'capex-sell': '💸', 'sinking-fund': '🪣', 'capex-cash': '💰',
 };
 
 /**
@@ -117,6 +117,7 @@ export const useOperationsTodos = (now: Date) => {
                 goals: ynabGoals, allocations: ynabGoalAllocations, assetSettings: effectiveAssetSettings, virtualBonds,
                 tagOf, goalsGroupSet: !!ynabConfig?.goalsGroupId, ladder, now,
             }),
+            ...detectCapexCash({ goals: ynabGoals, allocations: ynabGoalAllocations, virtualBonds, now }),
             ...detectSyncs({
                 goalsGroupSet: !!ynabConfig?.goalsGroupId, lastGoalsSyncAt: ynabConfig?.lastGoalsSyncAt,
                 azureEnabled: !!azureConfig?.enabled, azureLastSync: azureConfig?.lastSync, now,

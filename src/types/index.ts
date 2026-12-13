@@ -893,7 +893,7 @@ export interface SLEConfig {
 export type OperationKind =
   | 'prices' | 'liquidity' | 'broker-cash' | 'pac' | 'rebalance' | 'capex-notes' | 'capex-bond'
   | 'virtual-bond' | 'ynab-writeback' | 'ynab-revalue' | 'capex-sync' | 'backup'
-  | 'goal-flows' | 'relocation-queue' | 'capex-match' | 'price-history' | 'bond-maturity' | 'free-buy' | 'capex-sell' | 'sinking-fund';
+  | 'goal-flows' | 'relocation-queue' | 'capex-match' | 'price-history' | 'bond-maturity' | 'free-buy' | 'capex-sell' | 'sinking-fund' | 'capex-cash';
 
 export interface OperationRecord {
   id: string;

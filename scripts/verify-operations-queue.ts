@@ -2,7 +2,7 @@
 // only while the condition holds, and snoozed keys stay hidden until their date.
 // Run with: npx esbuild scripts/verify-operations-queue.ts --bundle --format=esm --platform=node | node --input-type=module
 import {
-    addOperationRecord, buildCashInvestOrders, detectBondMaturities, crossBrokerCash, detectBrokerCash, detectSinkingFunds, detectCapexMatching, detectFreeBrokerCash, detectFreeBuyPromos,
+    addOperationRecord, buildCashInvestOrders, detectBondMaturities, crossBrokerCash, detectBrokerCash, detectCapexCash, detectSinkingFunds, detectCapexMatching, detectFreeBrokerCash, detectFreeBuyPromos,
     detectGoalFlows, detectPriceHistory, detectRelocationQueue, detectLiquidity, detectPac, detectPrices, detectRebalance, detectSyncs, detectVirtualBonds,
     normalizeOperations, visibleTodos, type OperationTodo,
 } from '../src/utils/operationsQueue';
@@ -199,5 +199,20 @@ check('free buy: never used', detectFreeBuyPromos({ periods: [], brokers: [promo
     check('sinking fund: behind its line', sink(fund(2400)).map(t => [t.key, t.title, t.amount]), [['sinking-fund:car', 'Car: €2,400 behind its line', -2400]]);
     check('sinking fund: under 5% of the target is not a to-do', sink(fund(1100)).length, 0);
     check('sinking fund: a cycle that has ended asks for the next one', sink(fund(0, true)).map(t => t.key), ['sinking-fund:car:ended']);
+}
+// Capex cash in YNAB: from €1,000 on, far enough from its date, it can go in a bond.
+{
+    const goal = (cash: number, extra: Partial<YnabGoal> = {}) => ({ id: 'house', ynabBudgetId: 'b', name: 'House', targetAmount: 20000, targetDate: '2031-06-30', cashCoverage: cash, targetSource: 'ynab-goal', lastSyncedAt: '', ...extra }) as YnabGoal;
+    const cash = (g: YnabGoal, allocations: YnabGoalAllocation[] = [], vbs: { id: string; resolvedIsin?: string }[] = []) =>
+        detectCapexCash({ goals: [g], allocations, virtualBonds: vbs as never, now });
+    check('capex cash: €1,500 in YNAB is investable', cash(goal(1500)).map(t => [t.key, t.amount, t.title]), [['capex-cash:house', 1500, 'House: €1,500 of YNAB cash investable in a bond']]);
+    check('capex cash: under €1,000 waits', cash(goal(999)).length, 0);
+    check('capex cash: no date, no bond to search', cash(goal(5000, { targetDate: undefined })).length, 0);
+    check('capex cash: due within 90 days stays cash', cash(goal(5000, { targetDate: '2030-05-01' })).length, 0);
+    check('capex cash: archived', cash(goal(5000, { archived: true })).length, 0);
+    check('capex cash: never more than the target', cash(goal(25000)).map(t => t.amount), [20000]);
+    const vbAlloc = { id: 'a', portfolioId: 'pf', ynabGoalId: 'house', amount: 1000, ticker: '_VBOND_v1', createdAt: '', updatedAt: '' } as YnabGoalAllocation;
+    check('capex cash: a bond already planned uses that cash', cash(goal(1800), [vbAlloc], [{ id: 'v1' }]).length, 0);
+    check('capex cash: a planned bond already bought does not', cash(goal(1800), [vbAlloc], [{ id: 'v1', resolvedIsin: 'IT0000000001' }]).map(t => t.amount), [1800]);
 }
 console.log('all operations queue checks passed');
