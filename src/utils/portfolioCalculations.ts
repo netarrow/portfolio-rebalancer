@@ -1,6 +1,7 @@
 import type { Transaction, Asset, PortfolioSummary, AssetClass, AssetDefinition, Broker, CommissionType } from '../types';
 export type { CommissionType };
 import { CASH_TICKER_PREFIX, GROUP_TICKER_PREFIX, VBOND_TICKER_PREFIX, getCashTicker, isIncomeDirection, isVirtualBondTicker } from '../types';
+import { PENSION_FUND_EQUITY_SHARE, PENSION_FUND_BOND_SHARE } from './macroAggregation';
 export { CASH_TICKER_PREFIX, GROUP_TICKER_PREFIX, VBOND_TICKER_PREFIX, getCashTicker, isVirtualBondTicker };
 
 export const calculateAssets = (
@@ -150,9 +151,9 @@ export const calculateAssets = (
 
     assetsList.forEach(asset => {
         if (asset.assetClass === 'PensionFund') {
-            // PensionFund/Balanced splits 60% Stock, 40% Bond
-            allocation['Stock']! += asset.currentValue * 0.6;
-            allocation['Bond']! += asset.currentValue * 0.4;
+            // PensionFund/Balanced splits 57% Stock, 43% Bond
+            allocation['Stock']! += asset.currentValue * PENSION_FUND_EQUITY_SHARE;
+            allocation['Bond']! += asset.currentValue * PENSION_FUND_BOND_SHARE;
         } else if (allocation[asset.assetClass] !== undefined) {
             allocation[asset.assetClass]! += asset.currentValue;
         }

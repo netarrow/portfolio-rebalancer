@@ -3,6 +3,7 @@ import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from 'recha
 import { usePortfolio } from '../../context/PortfolioContext';
 import { calculateAssets, injectCashAssets, isCashTicker } from '../../utils/portfolioCalculations';
 import { getAssetGoal } from '../../utils/goalCalculations';
+import { PENSION_FUND_EQUITY_SHARE, PENSION_FUND_BOND_SHARE, PENSION_FUND_BOND_SUBCLASS_SPLIT } from '../../utils/macroAggregation';
 import { buildGoalDistribution, goalDistributionTotal, type GoalSegment } from '../../utils/goalDistribution';
 import { tintForInherited } from '../../utils/colorTint';
 import type { Asset, Transaction, PriceHistoryMap } from '../../types';
@@ -166,8 +167,8 @@ const DistributionRow: React.FC<DistributionRowProps> = ({ title, assets, portfo
         const grouped: Record<string, number> = {};
         assets.filter(a => a.currentValue > 0 && (includeCash || a.assetClass !== 'Cash')).forEach(asset => {
             if (asset.assetClass === 'PensionFund') {
-                grouped['Stock'] = (grouped['Stock'] || 0) + asset.currentValue * 0.57;
-                grouped['Bond']  = (grouped['Bond']  || 0) + asset.currentValue * 0.43;
+                grouped['Stock'] = (grouped['Stock'] || 0) + asset.currentValue * PENSION_FUND_EQUITY_SHARE;
+                grouped['Bond']  = (grouped['Bond']  || 0) + asset.currentValue * PENSION_FUND_BOND_SHARE;
             } else {
                 const cls = asset.assetClass || 'Other';
                 grouped[cls] = (grouped[cls] || 0) + asset.currentValue;
@@ -183,9 +184,12 @@ const DistributionRow: React.FC<DistributionRowProps> = ({ title, assets, portfo
     const subClassData = useMemo(() => {
         const grouped: Record<string, number> = {};
         assets.filter(a => a.currentValue > 0 && (includeCash || a.assetClass !== 'Cash')).forEach(asset => {
-            if (asset.assetSubClass === 'Balanced') {
-                grouped['International'] = (grouped['International'] || 0) + asset.currentValue * 0.57;
-                grouped['Long']          = (grouped['Long']          || 0) + asset.currentValue * 0.43;
+            if (asset.assetClass === 'PensionFund') {
+                // 57% equity, the rest split across medium and long bonds.
+                grouped['International'] = (grouped['International'] || 0) + asset.currentValue * PENSION_FUND_EQUITY_SHARE;
+                (Object.entries(PENSION_FUND_BOND_SUBCLASS_SPLIT) as [string, number][]).forEach(([sub, share]) => {
+                    grouped[sub] = (grouped[sub] || 0) + asset.currentValue * PENSION_FUND_BOND_SHARE * share;
+                });
             } else {
                 const sub = asset.assetSubClass || 'Other';
                 grouped[sub] = (grouped[sub] || 0) + asset.currentValue;
@@ -713,7 +717,7 @@ const AllocationCharts: React.FC = () => {
 
     // 5. Goal Distribution
     const goalDistributionData = useMemo(() => {
-        const PENSION_STOCK_RATIO = 0.57;
+        const PENSION_STOCK_RATIO = PENSION_FUND_EQUITY_SHARE;
         const goalMap: Record<string, { value: number; breakdown: Record<string, number> }> = {
             'Growth': { value: 0, breakdown: {} },
             'Protection': { value: 0, breakdown: {} },

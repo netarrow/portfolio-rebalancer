@@ -8,13 +8,16 @@ import { getAssetGoal } from './goalCalculations';
  * Extracted from MacroStats so the Fund Relocation what-if measures the "after"
  * state with the exact same conventions the Stats page uses for the "before" —
  * notably the two that are easy to get wrong:
- *  - a pension fund is not its own macro class: it is split 57% equity / 43% bond;
+ *  - a pension fund is not its own macro class: it is split 57% equity / 43% bond
+ *    (medium + long), and on the goal axis 57% Growth / 43% Security;
  *  - broker cash counts as Cash and, on the goal axis, as Protection.
  */
 
 /** Equity/bond split applied to a pension fund's value on the macro axis. */
 export const PENSION_FUND_EQUITY_SHARE = 0.57;
 export const PENSION_FUND_BOND_SHARE = 0.43;
+/** How the bond part of a pension fund splits across bond subclasses. */
+export const PENSION_FUND_BOND_SUBCLASS_SPLIT: Record<'Long' | 'Medium', number> = { Long: 0.5, Medium: 0.5 };
 
 export interface MacroAggregation {
     /** Market value of the holdings, cash excluded. */
@@ -62,6 +65,12 @@ export const aggregateMacroValues = (assets: Asset[], currentLiquidity: number):
             macroValues[cls] += asset.currentValue;
         }
 
+        if (cls === 'PensionFund') {
+            // Equity part is Growth; the medium/long bond part is Security.
+            goalValues['Growth'] += asset.currentValue * PENSION_FUND_EQUITY_SHARE;
+            goalValues['Security'] += asset.currentValue * PENSION_FUND_BOND_SHARE;
+            return;
+        }
         const goal = getAssetGoal(cls, sub);
         if (goalValues[goal] !== undefined) goalValues[goal] += asset.currentValue;
     });
