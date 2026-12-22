@@ -159,6 +159,8 @@ interface PortfolioContextType {
     /** Sets a category's goal target by hand (creating the goal if needed). */
     setCategoryGoalTarget: (categoryId: string, target: { amount?: number | null; date?: string | null }) => void;
     /** Makes a planned capex cyclical (or one-off again, with null). */
+    /** goalId → € added to its YNAB cash as known here, until the next sync reads the real one. */
+    adjustYnabGoalCash: (deltas: Record<string, number>) => void;
     setYnabGoalCycle: (goalId: string, cycle: SinkingCycle | null) => void;
     /** After the purchase: the next date, the price by then, a new cycle. */
     renewYnabGoalCycle: (goalId: string) => void;
@@ -2834,6 +2836,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setGoalModeTargets({ [LIQUIDITY_LEVEL_ID]: 10, 'goal-growth': 40, 'goal-protection': 42, 'goal-security': 8 });
         setGoalFlowPortfolioStates({ [pIdBonds]: 'frozen' });
 
+        // Pyramid roles, for the Security Buffer and the investment plan.
+        setSecurityBufferSettings({
+            ...DEFAULT_SECURITY_BUFFER_SETTINGS, birthYear: new Date().getFullYear() - 40, riskFreePct: 2, riskFreeDate: timestamp.slice(0, 10),
+            roles: { [pIdMain]: 'growth', [pIdSafe]: 'emergency', [pIdLadder]: 'goal' },
+        });
+
         // 8h. Asset scope: start from everything included.
         setAssetScope({ includeFamily: true, includeIlliquid: true, excludedPersonIds: [] });
 
@@ -4053,6 +4061,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     // --- Virtual Bond CRUD + lifecycle ---
 
+    const adjustYnabGoalCash = (deltas: Record<string, number>) => setYnabGoals(prev => prev.map(g => deltas[g.id]
+        ? { ...g, cashCoverage: Math.max(0, Math.round(((g.cashCoverage || 0) + deltas[g.id]) * 100) / 100) } : g));
+
     const addVirtualBond = (bond: VirtualBond) => {
         setVirtualBonds(prev => [...prev, bond]);
     };
@@ -4336,6 +4347,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         parkVirtualBond,
         concretizeVirtualBond,
         setAssetMaturities,
+        adjustYnabGoalCash,
         pacPlans,
         pacExecutions,
         securityBufferSettings,

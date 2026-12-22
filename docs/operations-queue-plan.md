@@ -41,6 +41,28 @@ every view keeps its own buttons; the page reuses their functions and modals.
 | Capex due within 60 days that needs selling, or is short | `useMaturityLadder` (`fromSelling`, `missing`) | open Expense Planning |
 | Free-buy list missing this month | a broker with a list in the last 3 months and none for this one | open Settings |
 
+| **Investment plan** (always first) | `buildInvestmentPlan` (`utils/investmentPlan.ts`) over the cash plan, the Security Buffer report, the PAC due within 30 days and the capex | `InvestmentPlanModal`: every amount editable, bonds searched per capex → `OrdersReviewModal` → transfers, transactions and bond allocations in one confirmation |
+
+## Investment plan
+
+One answer for the cash to invest: protection → PAC → capex → growth.
+
+- Protection takes everything while it is below target, PAC money included
+  (their to-dos then say they are suspended).
+- Each dated capex gets what its saving plan asks for by now (its cycle, or the
+  last 5 years before the date). Its YNAB cash is topped up to the next €1,000
+  lot when at most €500 is missing, the capex is at least €3,000, and the capex
+  take at most half of the money left after protection and PAC. Due within 12
+  months: cash, no bond.
+- Growth follows the parent/child ratio on the value after the purchase.
+- The new YNAB target (capex target − invested) is only suggested. The [PRB]
+  line keeps the whole target, or the invested part would be counted twice.
+- It replaces "You can invest" for the cash it places, "Add cash for the €
+  targets", and "behind its line" for the capex it funds. Cash allocated to a
+  portfolio stays with its own Buy only to-do.
+- After a bond is recorded the capex' YNAB cash is lowered here, until the next
+  sync reads the real one.
+
 Buy only and capex-matching orders confirmed here spend the portfolio's own
 cash: `consumePortfolioCash` lowers its Liquidity and the broker earmarks by
 what was bought, so the to-do does not come back on money already used. A Buy

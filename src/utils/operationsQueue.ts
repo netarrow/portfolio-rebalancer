@@ -52,7 +52,7 @@ export interface OperationTodo {
     /** Broker cash: the action is a transfer whatever the sign of `amount`. */
     cashAction?: 'transfer';
     /** Where its own page is, for the to-dos that are done there. */
-    view?: 'fundRelocation' | 'settings' | 'summary' | 'dashboard';
+    view?: 'fundRelocation' | 'settings' | 'summary' | 'dashboard' | 'portfolios';
 }
 
 // How old something may get before it is due again.
@@ -751,7 +751,9 @@ export const visibleTodos = (todos: OperationTodo[], records: OperationRecord[],
         .map(r => r.key));
     const rank: Record<OperationUrgency, number> = { overdue: 0, due: 1, info: 2 };
     return todos.filter(t => !hidden.has(t.key))
-        .sort((a, b) => rank[a.urgency] - rank[b.urgency] || (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'));
+        // The investment plan opens the list: the other cash to-dos are read against it.
+        .sort((a, b) => Number(b.key === 'invest-plan') - Number(a.key === 'invest-plan')
+            || rank[a.urgency] - rank[b.urgency] || (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'));
 };
 
 /** Newest first, capped: the page shows history, it is not a ledger. */
@@ -764,7 +766,7 @@ export const addOperationRecord = (records: OperationRecord[], record: Operation
 
 const KINDS = new Set<OperationKind>([
     'prices', 'liquidity', 'broker-cash', 'pac', 'rebalance', 'capex-notes', 'capex-bond', 'virtual-bond', 'ynab-writeback', 'ynab-revalue', 'capex-sync', 'backup',
-    'goal-flows', 'relocation-queue', 'capex-match', 'price-history', 'bond-maturity', 'free-buy', 'capex-sell', 'sinking-fund',
+    'goal-flows', 'relocation-queue', 'capex-match', 'price-history', 'bond-maturity', 'free-buy', 'capex-sell', 'sinking-fund', 'invest-plan',
 ]);
 
 export function normalizeOperations(raw: unknown): OperationRecord[] {

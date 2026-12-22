@@ -66,7 +66,7 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
     const spending = useSpendingFigures();
 
     // Cash the queue says can be invested now, and what is missing.
-    const freeCash = detected.filter(t => t.kind === 'broker-cash' && (t.amount ?? 0) > 0).reduce((s, t) => s + (t.amount ?? 0), 0);
+    const freeCash = detected.filter(t => (t.kind === 'broker-cash' || t.kind === 'invest-plan') && (t.amount ?? 0) > 0).reduce((s, t) => s + (t.amount ?? 0), 0);
 
     // ── Where the money sits ──
     const macro = useMemo(() => aggregateMacroValues(scopedAssets, liquidity), [scopedAssets, liquidity]);

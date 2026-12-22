@@ -1,0 +1,19 @@
+.ipm { max-width: 720px; width: 95vw; max-height: 90vh; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); }
+.ipm h3, .ipm h4, .ipm p { margin: 0; }
+.ipm-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.ipm-total { display: flex; align-items: center; gap: 0.5rem; font-weight: 600; font-size: 0.9rem; }
+.ipm-hint, .ipm-sub { font-size: 0.82rem; color: var(--text-secondary); line-height: 1.45; overflow-wrap: anywhere; }
+.ipm-warn { font-size: 0.82rem; color: var(--color-warning, #f59e0b); line-height: 1.45; }
+.ipm-level { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.75rem 0.9rem; border: 1px solid color-mix(in srgb, var(--text-secondary) 45%, transparent); border-radius: var(--radius-md); }
+.ipm-level h4 { display: flex; justify-content: space-between; font-size: 0.95rem; }
+.ipm-level h4 span, .ipm-row > span:last-child { font-variant-numeric: tabular-nums; }
+.ipm-row { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); font-size: 0.88rem; }
+.ipm-name { min-width: 0; overflow-wrap: anywhere; }
+.ipm-name small { color: var(--text-secondary); }
+.ipm input:not([type='checkbox']), .ipm select { padding: 0.35rem 0.5rem; border: 1px solid color-mix(in srgb, var(--text-secondary) 45%, transparent); border-radius: var(--radius-sm); background: var(--bg-primary); color: var(--text-primary); font-size: 0.88rem; }
+.ipm input:not([type='checkbox']) { width: 7rem; text-align: right; flex-shrink: 0; }
+.ipm select { width: 100%; }
+.ipm-capex { display: flex; flex-direction: column; gap: 0.35rem; padding-bottom: 0.6rem; border-bottom: 1px solid color-mix(in srgb, var(--text-secondary) 45%, transparent); }
+.ipm-ynab { font-size: 0.8rem; line-height: 1.45; padding: 0.4rem 0.6rem; background: var(--bg-secondary); border-radius: var(--radius-sm); }
+.ipm-level > .btn { align-self: flex-start; }
+.ipm-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }

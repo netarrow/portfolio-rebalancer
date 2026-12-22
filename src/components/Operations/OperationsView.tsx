@@ -8,6 +8,7 @@ import { capexBondMatch } from '../../utils/capexBondMatch';
 import { formatCurrencyExact } from '../YnabGoals/goalRows';
 import { useCapexSync } from '../YnabImport/useCapexSync';
 import OrdersReviewModal from './OrdersReviewModal';
+import InvestmentPlanModal, { type InvestmentPlanResult } from './InvestmentPlanModal';
 import CashTransferModal, { OUTSIDE } from './CashTransferModal';
 import InvestCashModal from './InvestCashModal';
 import BrokerLiquiditySyncModal from '../Brokers/BrokerLiquiditySyncModal';
@@ -20,7 +21,7 @@ import RevalueModal from '../YnabTracking/RevalueModal';
 
 /** The to-dos that are done on their own page: their button opens it. */
 const VIEW_LABEL: Record<NonNullable<OperationTodo['view']>, string> = {
-    fundRelocation: 'Capital Allocation', settings: 'Settings', summary: 'Expense Planning', dashboard: 'Dashboard',
+    fundRelocation: 'Capital Allocation', settings: 'Settings', summary: 'Expense Planning', dashboard: 'Dashboard', portfolios: 'Portfolios',
 };
 
 const SNOOZE_DAYS = 7;
@@ -42,12 +43,12 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
         pacPlans, skipPacInstalment, ynabGoals, ynabGoalAllocations, virtualBonds, ynabConfig,
         syncToAzure, refreshPrices, prepareBrokerLiquiditySync,
         applyBrokerLiquiditySync, adjustBrokerLiquidity, addTransactionsBulk, concretizeVirtualBond, operations, recordOperation,
-        setRelocationQueue, consumePortfolioCash, refreshHistory,
+        setRelocationQueue, consumePortfolioCash, refreshHistory, updateAssetSettings, setAssetMaturities, addAllocation, adjustYnabGoalCash,
     } = usePortfolio();
     const currencyIso = ynabConfig?.currencyIso || 'EUR';
     const fmt = (v: number) => formatCurrencyExact(v, currencyIso);
     const [now, setNow] = useState(() => new Date());
-    const { detected, todos, priceTickers, heldTickers, tagOf, tracking, ladder, writebackInUse } = useOperationsTodos(now);
+    const { detected, todos, priceTickers, heldTickers, tagOf, tracking, ladder, investment, writebackInUse } = useOperationsTodos(now);
 
     const snoozed = operations.filter(r => r.status === 'snoozed' && r.until && new Date(r.until) > now);
     const history = operations.filter(r => r.status === 'done');
@@ -57,6 +58,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
     // Broker cash: invest it (default when there is cash to spare) or transfer it.
     const [cashMode, setCashMode] = useState<'invest' | 'transfer' | 'review'>('transfer');
     const [investOrders, setInvestOrders] = useState<{ title: string; orders: Transaction[] } | null>(null);
+    const [planResult, setPlanResult] = useState<InvestmentPlanResult | null>(null);
     const [busyKey, setBusyKey] = useState<string | null>(null);
     const [liquidityRows, setLiquidityRows] = useState<BrokerLiquiditySyncRow[] | null>(null);
     // An item run through a modal is done when, once the modal is closed, it is no longer detected.
@@ -169,6 +171,46 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
         }
         record(todo, `${orders.length} transaction${orders.length === 1 ? '' : 's'} recorded`, { transactionIds: orders.map(o => o.id) });
         setActive(null);
+    };
+
+    // The investment plan, confirmed as a whole: transfers, orders, and each
+    // bond tied to the capex it pays.
+    const confirmPlan = (todo: OperationTodo, result: InvestmentPlanResult, orders: Transaction[]) => {
+        const deltas: Record<string, number> = {};
+        result.wires.forEach(w => {
+            deltas[w.from] = (deltas[w.from] ?? 0) - w.amount;
+            deltas[w.to] = (deltas[w.to] ?? 0) + w.amount;
+        });
+        adjustBrokerLiquidity(deltas);
+        const bought = new Map<string, number>();
+        const failed: string[] = [];
+        result.bonds.forEach(b => {
+            const order = orders.find(o => o.id === b.orderId);
+            if (!order) return;
+            // Quantity may have been corrected in the review: 1 = €100 of nominal.
+            const nominal = Math.round(order.amount * 100 * 100) / 100;
+            const years = (new Date(b.maturityDate).getTime() - Date.now()) / (365.25 * 86_400_000);
+            updateAssetSettings(b.isin, 'MOT', b.label, 'Bond', years <= 2 ? 'Short' : years <= 7 ? 'Medium' : 'Long');
+            setAssetMaturities({ [b.isin]: b.maturityDate });
+            const res = addAllocation({ portfolioId: b.portfolioId, ynabGoalId: b.goalId, amount: nominal, ticker: b.isin, allowOverallocation: true });
+            if (!res.ok) failed.push(`${b.label}: ${res.error}`);
+            bought.set(b.goalId, (bought.get(b.goalId) ?? 0) + nominal);
+        });
+        addTransactionsBulk(orders);
+        // YNAB as it will be once its steps are done, so the same bond is not
+        // proposed again before the next sync reads the real figure.
+        adjustYnabGoalCash(Object.fromEntries(result.capex.filter(c => bought.has(c.goalId)).map(c => [c.goalId, c.amount - bought.get(c.goalId)!])));
+        const ynab = result.capex.filter(c => bought.has(c.goalId)).map(c => {
+            const target = Math.max(0, c.ynab.before - bought.get(c.goalId)!);
+            return `${c.name}: YNAB target ${fmt(c.ynab.before)} → ${fmt(target)}`;
+        });
+        record(todo, [`${orders.length} transaction${orders.length === 1 ? '' : 's'} recorded`, ...ynab].join(' · '), { transactionIds: orders.map(o => o.id) });
+        setPlanResult(null);
+        setActive(null);
+        if (ynab.length > 0 || failed.length > 0) Swal.fire({
+            title: 'Plan recorded', icon: failed.length > 0 ? 'warning' : 'success',
+            text: [...failed, ...(ynab.length > 0 ? [`Now update YNAB, then sync it here. ${ynab.join('. ')}.`] : [])].join(' '),
+        });
     };
 
     // A broker short of cash is topped up from the one with the most to spare,
@@ -301,6 +343,24 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
                     assetSettings={effectiveAssetSettings}
                     onConfirm={orders => confirmOrders(active, orders)}
                     onClose={() => setActive(null)}
+                />
+            )}
+            {active?.kind === 'invest-plan' && !planResult && (
+                <InvestmentPlanModal
+                    data={investment}
+                    stale={todos.filter(t => t.kind === 'prices' || t.kind === 'liquidity').map(t => t.title.toLowerCase())}
+                    onReview={setPlanResult}
+                    onClose={() => setActive(null)}
+                />
+            )}
+            {active?.kind === 'invest-plan' && planResult && (
+                <OrdersReviewModal
+                    title="Investment plan: orders"
+                    orders={planResult.orders}
+                    brokers={brokers}
+                    assetSettings={[...effectiveAssetSettings, ...planResult.bonds.map(b => ({ ticker: b.isin, label: b.label }))]}
+                    onConfirm={orders => confirmPlan(active, planResult, orders)}
+                    onClose={() => setPlanResult(null)}
                 />
             )}
             {active?.kind === 'broker-cash' && active.brokerId && cashMode === 'invest' && (() => {
@@ -465,6 +525,7 @@ const actionLabel = (t: OperationTodo): string => {
         case 'capex-match': return 'Review orders…';
         case 'bond-maturity': return 'Register…';
         case 'price-history': return 'Update history';
+        case 'invest-plan': return 'Open plan…';
         default: return 'Open…';
     }
 };

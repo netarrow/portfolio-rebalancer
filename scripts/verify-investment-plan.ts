@@ -2,10 +2,11 @@
 // Run with: npx esbuild scripts/verify-investment-plan.ts --bundle --platform=node --format=esm | node --input-type=module
 import type { Broker, PacPlan, Portfolio, YnabGoal } from '../src/types';
 import {
-    buildInvestmentPlan, fundCashOf, investableByAccount, investmentPlanInput, pacsDue,
+    buildInvestmentPlan, crossInvestmentPlan, fundCashOf, investableByAccount, investmentPlanInput, pacsDue,
     type InvestmentPlan, type InvestmentPlanInput, type PlanCapex,
 } from '../src/utils/investmentPlan';
 import { buildSecurityBufferReport } from '../src/utils/securityBuffer';
+import { visibleTodos, type OperationTodo } from '../src/utils/operationsQueue';
 import type { CashPlan } from '../src/utils/cashPlan';
 
 let checks = 0;
@@ -90,7 +91,8 @@ const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, por
     const idle = why({ cash: 1300 });
     eq('cash beyond a lot is bought with no new money', [idle.amount, idle.bondAmount, idle.keptCash], [0, 1000, 300]);
     eq('its YNAB target drops by the lot, the balance stays', [idle.ynab.before - idle.ynab.target, idle.ynab.balance], [1000, 300]);
-    eq('a bond already planned is not searched twice', why({ plannedBonds: 1000 }).toSearch, 0);
+    const planned = why({ plannedBonds: 1000 });
+    eq('a bond already planned: not searched twice, its cash still in YNAB', [planned.toSearch, planned.ynab.target, planned.ynab.balance], [0, 12700, 1000]);
     const soon = why({ date: '2026-07-01', funded: 19000, cash: 700 });
     eq('due soon: cash, no bond', [soon.form, soon.bondAmount, soon.amount, soon.keptCash], ['cash', 0, 1000, 1700]);
     const far = run('far', base({ capex: [capex({ date: '2034-01-01' })] }));
@@ -158,6 +160,55 @@ const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, por
     eq('app data: capex topped up, in its portfolio', [out.capex[0].boost, out.capex[0].portfolioId], [300, 'goals']);
     eq('app data: [PRB] line first', out.capex[0].ynab.noteFirst, true);
     eq('app data: growth takes the rest', out.totals.growth, 10700);
+}
+
+// ── Figures typed by hand ──────────────────────────────────────────────
+{
+    const c = capex({ date: '2029-01-01' });
+    const low = { protection: { target: 10000, portfolios: [{ id: 'fund', value: 0 }], cash: 0 } };
+    const p = run('typed protection', base({ ...low, pacs: [pac], capex: [c], overrides: { protection: 1000 } }));
+    eq('typed protection: the rest goes on, PAC included', [p.totals.protection, p.pacs[0].status, p.totals.security, p.totals.growth], [1000, 'kept', 4000, 6500]);
+    const none = run('protection at zero', base({ ...low, overrides: { protection: 0 } }));
+    eq('protection at zero: nothing there', [none.totals.protection, none.protectionGapLeft], [0, 10000]);
+    eq('PAC turned off', run('pac off', base({ pacs: [pac], overrides: { pac: { 'p1:2026-01-10': false } } })).totals.pac, 0);
+    const typed = run('typed capex', base({ capex: [c], overrides: { capex: { car: 1700 } } }));
+    eq('typed capex: taken as is, no top-up', [typed.capex[0].amount, typed.capex[0].boost, typed.capex[0].bondAmount, typed.capex[0].keptCash], [1700, 0, 1000, 700]);
+    const total = run('typed total', base({ accounts: [{ brokerId: 'A', amount: 3000 }, { brokerId: 'B', amount: 9000 }], overrides: { total: 10000 } }));
+    eq('typed total', [total.available, total.lines.flatMap(l => l.from).filter(f => f.brokerId === 'A').reduce((s, f) => s + f.amount, 0)], [10000, 1000]);
+}
+
+// ── The YNAB cash on another account ───────────────────────────────────
+{
+    const c = capex({ target: 20000, date: '2029-01-01', funded: 8000, cash: 700, cashAt: 'BANK' });
+    const p = run('cash elsewhere', base({ capex: [c], brokerOf: id => id === 'goals' ? 'B' : 'A' }));
+    eq('cash elsewhere: both parts wired to the bond broker', [p.capex[0].brokerId, p.wires], ['B', [{ from: 'A', to: 'B', amount: 300 }, { from: 'BANK', to: 'B', amount: 700 }]]);
+    const untied = run('no broker', base({ accounts: [{ brokerId: 'A', amount: 3000 }, { brokerId: 'B', amount: 1000 }], growth: [{ members: [{ portfolio: parent, value: 1 }] }] }));
+    eq('no broker: bought where most of the money is', [untied.lines[0].brokerId, untied.wires], ['A', [{ from: 'B', to: 'A', amount: 1000 }]]);
+}
+
+// ── In the operations queue ────────────────────────────────────────────
+{
+    const todo = (over: Partial<OperationTodo>): OperationTodo => ({ key: 'k', kind: 'prices', title: '', detail: '', urgency: 'due', ...over });
+    const c = capex({ date: '2029-01-01' });
+    const plan = buildInvestmentPlan(base({ capex: [c] }));
+    const out = crossInvestmentPlan([
+        todo({ key: 'late', urgency: 'overdue' }),
+        todo({ key: 'broker-cash:A', kind: 'broker-cash', brokerId: 'A', amount: 12000 }),
+        todo({ key: 'broker-cash:C', kind: 'broker-cash', brokerId: 'C', amount: -300 }),
+        todo({ key: 'capex-match:goals', kind: 'capex-match' }),
+        todo({ key: 'sinking-fund:car', kind: 'sinking-fund', goalId: 'car', amount: -200 }),
+    ], plan);
+    eq('queue: one plan replaces the single to-dos', out.map(t => t.key), ['invest-plan', 'late', 'broker-cash:C']);
+    eq('queue: the plan is on top', visibleTodos(out, [], NOW)[0].key, 'invest-plan');
+    const more = crossInvestmentPlan([todo({ key: 'broker-cash:A', kind: 'broker-cash', brokerId: 'A', amount: 14000 })], plan);
+    eq('queue: cash bound elsewhere stays', more[1].amount, 2000);
+    const wire = crossInvestmentPlan([todo({ key: 'broker-cash:A', kind: 'broker-cash', brokerId: 'A', amount: 12000, transfer: { from: 'A', to: 'C', amount: 500 } })], plan);
+    eq('queue: a wire it owes stays', [wire[1].cashAction, wire[1].transfer?.amount], ['transfer', 500]);
+    const susp = crossInvestmentPlan([todo({ key: 'pac:p1:2026-01-10', kind: 'pac', urgency: 'overdue' })], buildInvestmentPlan(base({ pacs: [pac], protection: { target: 90000, portfolios: [{ id: 'fund', value: 0 }], cash: 0 } })));
+    eq('queue: a suspended PAC says so', [susp[1].urgency, susp[1].detail.startsWith('Suspended')], ['info', true]);
+    const onlyPac = buildInvestmentPlan(base({ accounts: [{ brokerId: 'A', amount: 500 }], pacs: [pac] }));
+    eq('queue: PAC money only, no plan and no "invest"', crossInvestmentPlan([todo({ key: 'broker-cash:A', kind: 'broker-cash', brokerId: 'A', amount: 500 })], onlyPac), []);
+    eq('queue: no roles, a hint and the old to-dos', crossInvestmentPlan([todo({ key: 'broker-cash:A', kind: 'broker-cash', brokerId: 'A', amount: 12000 })], buildInvestmentPlan(base({ growth: [] }))).map(t => t.key), ['broker-cash:A', 'invest-plan:setup']);
 }
 
 console.log(`\n${checks} checks passed`);

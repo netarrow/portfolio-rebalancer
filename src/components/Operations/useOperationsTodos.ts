@@ -16,6 +16,8 @@ import { useTrackingPlan } from '../YnabTracking/useTrackingPlan';
 import { useMaturityLadder } from '../YnabGoals/useMaturityLadder';
 import { useCashPlan } from '../YnabImport/useCashPlan';
 import { useSinkingSummary } from '../YnabGoals/useSinkingSummary';
+import { useInvestmentPlan } from './useInvestmentPlan';
+import { crossInvestmentPlan } from '../../utils/investmentPlan';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { RESERVE_ALLOCATED_CASH_KEY } from '../../utils/brokerLiquidity';
 
@@ -23,7 +25,7 @@ export const OPERATION_ICON: Record<OperationTodo['kind'], string> = {
     prices: '💱', liquidity: '🏦', 'broker-cash': '💶', pac: '📊', rebalance: '⚖️', 'capex-notes': '🧾', 'capex-bond': '🔎',
     'virtual-bond': '🧩', 'ynab-writeback': '🔁', 'ynab-revalue': '📈', 'capex-sync': '↻', backup: '☁️',
     'goal-flows': '🔀', 'relocation-queue': '📦', 'capex-match': '🎯', 'price-history': '📉', 'bond-maturity': '📅',
-    'free-buy': '🎁', 'capex-sell': '💸', 'sinking-fund': '🪣',
+    'free-buy': '🎁', 'capex-sell': '💸', 'sinking-fund': '🪣', 'invest-plan': '🧭',
 };
 
 /**
@@ -44,6 +46,7 @@ export const useOperationsTodos = (now: Date) => {
     const { ladder } = useMaturityLadder();
     const cashPlan = useCashPlan();
     const sinking = useSinkingSummary();
+    const investment = useInvestmentPlan(now);
     const currencyIso = ynabConfig?.currencyIso || 'EUR';
     const fmt = (v: number) => formatCurrencyExact(v, currencyIso);
     // The Dashboard's "Reserve cash allocated to portfolios" setting, read as is.
@@ -138,14 +141,15 @@ export const useOperationsTodos = (now: Date) => {
             }
         }
         // Keeping, moving and investing cash read the same plan.
-        return crossBrokerCash(list, { plan: cashPlan, brokers, portfolioName: id => portfolios.find(p => p.id === id)?.name });
+        const crossed = crossBrokerCash(list, { plan: cashPlan, brokers, portfolioName: id => portfolios.find(p => p.id === id)?.name });
+        return crossInvestmentPlan(crossed, investment.plan, id => brokers.find(b => b.id === id)?.name ?? id, cashPlan);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [cashPlan, sinking, pacPlans, pacExecutions, priceTickers, marketData, brokers, ynabAccountMappings, operations, portfolios, scopedTransactions,
+    }, [cashPlan, investment.plan, sinking, pacPlans, pacExecutions, priceTickers, marketData, brokers, ynabAccountMappings, operations, portfolios, scopedTransactions,
         effectiveAssetSettings, scopedBrokers, virtualBonds, transactions, ynabGoals, ynabGoalAllocations, tagOf, ynabConfig,
         azureConfig, reserveAllocatedCash, assetSettings, goals, goalModeTargets, goalFlowPortfolioStates, relocationQueue, ladder,
         heldTickers, priceHistory, freeCommissionPeriods, tracking.accounts, tracking.plan, guard.ok, writebackInUse, ynabTrackingConfig, ynabWriteLog, now]);
 
     const todos = useMemo(() => visibleTodos(detected, operations, now), [detected, operations, now]);
 
-    return { detected, todos, priceTickers, heldTickers, tagOf, tracking, ladder, writebackInUse, reserveAllocatedCash };
+    return { detected, todos, priceTickers, heldTickers, tagOf, tracking, ladder, investment, writebackInUse, reserveAllocatedCash };
 };
