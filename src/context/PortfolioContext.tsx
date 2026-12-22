@@ -27,7 +27,8 @@ import { mergeYnabGoalsFromCandidates, resolveGoalTarget } from '../utils/ynabGo
 import { buildFundingCommit, isRegisterableOrder, roundCents } from '../utils/ynabFundingPlan';
 import type { FundingOrder, FundingTransfer } from '../utils/ynabFundingPlan';
 import type { YnabGoalSyncReport } from '../utils/ynabGoalSync';
-import io, { Socket } from 'socket.io-client';
+import io from 'socket.io-client';
+import { UpdateJobClient } from '../services/updateJobClient';
 import PriceUpdateModal, { type PriceUpdateItem } from '../components/modals/PriceUpdateModal';
 import { migrateRatioGroups, normalizeAssetAllocationSettings } from '../utils/assetAllocation';
 import { buildPortfolioTree } from '../utils/portfolioGroups';
@@ -49,6 +50,21 @@ import { SecurityContext } from './SecurityContext';
 
 // Legacy Type for Migration
 type Target = AssetDefinition & { targetPercentage?: number };
+
+/** One result of a price or history update, as the server sends it. */
+interface UpdateItemEvent {
+    isin: string;
+    success: boolean;
+    error?: string;
+    cached?: boolean;
+    data?: Pick<PriceUpdateItem, 'currency' | 'sourceCurrency' | 'fxRate' | 'fxBasis' | 'spreadPercent' | 'volatility' | 'indexationCoefficient'> & {
+        currentPrice?: number;
+        lastUpdated?: string;
+        points?: Array<{ date: string; price: number }>;
+        granularity?: 'D' | 'M';
+        priceBasis?: 'clean' | 'dirty';
+    };
+}
 
 interface PortfolioContextType {
     transactions: Transaction[];
@@ -618,7 +634,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }, []);
 
     // Socket & Modal State
-    const [socket, setSocket] = useState<Socket | null>(null);
+    const updateClientRef = useRef<UpdateJobClient<UpdateItemEvent> | null>(null);
+    const [isReconnecting, setIsReconnecting] = useState(false);
     const [isPriceModalOpen, setIsPriceModalOpen] = useState(false);
     const [priceUpdateItems, setPriceUpdateItems] = useState<PriceUpdateItem[]>([]);
     const [isUpdateComplete, setIsUpdateComplete] = useState(false);
@@ -657,175 +674,137 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
     };
 
-    // Initialize Socket
+    const applyPriceItem = ({ isin, success, data, error, cached }: UpdateItemEvent) => {
+        // The server converts every foreign quote to EUR; a non-EUR currency
+        // here means that conversion failed, and storing the number would
+        // silently mix currencies in a portfolio valued entirely in euro.
+        const wrongCurrency = success && !!data?.currency && data.currency !== 'EUR';
+        const usable = success && !wrongCurrency;
+
+        setPriceUpdateItems(prev => prev.map(item => {
+            if (item.isin === isin) {
+                return {
+                    ...item,
+                    status: usable ? 'success' : 'error',
+                    price: data?.currentPrice,
+                    currency: data?.currency,
+                    sourceCurrency: data?.sourceCurrency,
+                    fxRate: data?.fxRate,
+                    spreadPercent: data?.spreadPercent,
+                    volatility: data?.volatility,
+                    indexationCoefficient: data?.indexationCoefficient,
+                    error: wrongCurrency
+                        ? `Price is in ${data.currency} and could not be converted to EUR`
+                        : error,
+                    cached: !!cached
+                };
+            }
+            return item;
+        }));
+
+        if (usable && data && data.currentPrice) {
+            const lastUpdated = data.lastUpdated || new Date().toISOString();
+            updateMarketData(isin, data.currentPrice, lastUpdated, { spreadPercent: data.spreadPercent, volatility: data.volatility, indexationCoefficient: data.indexationCoefficient });
+            // Accumulate today's point so every regular price update also
+            // grows the local history (CPRAM only ever grows this way).
+            snapshotBufferRef.current.push({
+                isin,
+                price: data.currentPrice,
+                date: lastUpdated.slice(0, 10),
+            });
+        }
+    };
+
+    const applyHistoryItem = ({ isin, success, data, error, cached }: UpdateItemEvent) => {
+        // Same currency guard as price updates: a series the server couldn't
+        // convert must not be merged into the ticker's euro history.
+        const wrongCurrency = success && !!data?.currency && data.currency !== 'EUR';
+        const usable = success && !wrongCurrency;
+
+        setPriceUpdateItems(prev => prev.map(item => {
+            if (item.isin === isin) {
+                const lastPoint = data?.points?.[data.points.length - 1];
+                return {
+                    ...item,
+                    status: usable ? 'success' : 'error',
+                    price: lastPoint?.price,
+                    currency: data?.currency,
+                    sourceCurrency: data?.sourceCurrency,
+                    fxRate: data?.fxRate,
+                    fxBasis: data?.fxBasis,
+                    pointsCount: data?.points?.length,
+                    error: wrongCurrency
+                        ? `History is in ${data.currency} and could not be converted to EUR`
+                        : error,
+                    cached: !!cached
+                };
+            }
+            return item;
+        }));
+
+        if (usable && Array.isArray(data?.points) && data.points.length > 0) {
+            historyBufferRef.current.push({
+                isin,
+                points: data.points.map((p: { date: string; price: number }) => [p.date, p.price] as PricePoint),
+                granularity: data.granularity === 'M' ? 'M' : 'D',
+                priceBasis: data.priceBasis,
+            });
+        }
+    };
+
+    // Price/history updates run on the server; this only follows them, and picks
+    // them up again after the browser suspended (or reloaded) the page.
     useEffect(() => {
-        const socketUrl = window.location.origin
+        // WebSocket first (polling as fallback): it always opens a new connection,
+        // while a polling request may be sent down an idle one that died during
+        // the suspension and hang there until the connect timeout.
+        const socket = io(window.location.origin, { transports: ['websocket', 'polling'], tryAllTransports: true });
+        const client = new UpdateJobClient<UpdateItemEvent>(socket, {
+            onProgress: (isin, status) => setPriceUpdateItems(prev => prev.map(item =>
+                item.isin === isin ? { ...item, status } : item
+            )),
+            onItem: (kind, item) => kind === 'price' ? applyPriceItem(item) : applyHistoryItem(item),
+            onEnd: (_kind, error) => {
+                flushSnapshotBuffer();
+                flushHistoryBuffer();
+                if (error) {
+                    console.error('Update ended with an error:', error);
+                    setPriceUpdateItems(prev => prev.map(item =>
+                        (item.status === 'pending' || item.status === 'processing')
+                            ? { ...item, status: 'error', error }
+                            : item
+                    ));
+                }
+                setIsUpdateComplete(true);
+            },
+            onReconnecting: setIsReconnecting,
+            onRestored: (kind, isins) => {
+                setPriceModalTitle(kind === 'price' ? 'Updating Prices' : 'Updating Price History');
+                setPriceUpdateItems(isins.map(isin => ({
+                    isin,
+                    label: assetSettings.find(a => a.ticker === isin)?.label,
+                    status: 'pending',
+                })));
+                setIsUpdateComplete(false);
+                setIsPriceModalOpen(true);
+            },
+        }, { storage: sessionStorage, isHidden: () => document.hidden });
+        updateClientRef.current = client;
 
-        // Use the same host/port if served, or localhost:3001 for dev
-        // Actually, if we are in dev (vite) we are on 5173 calling 3001. 
-        // If prod, we are on 3001 calling 3001.
-
-        const newSocket = io(socketUrl);
-        setSocket(newSocket);
+        const onVisible = () => { if (!document.hidden) client.wake(); };
+        document.addEventListener('visibilitychange', onVisible);
+        window.addEventListener('pageshow', onVisible);
 
         return () => {
-            newSocket.close();
+            document.removeEventListener('visibilitychange', onVisible);
+            window.removeEventListener('pageshow', onVisible);
+            client.dispose();
+            updateClientRef.current = null;
+            socket.close();
         };
+        // One connection for the provider's lifetime; the handlers only use state setters and refs.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-
-    // Socket Event Listeners
-    useEffect(() => {
-        if (!socket) return;
-
-        socket.on('price_update_progress', ({ isin, status }) => {
-            setPriceUpdateItems(prev => prev.map(item =>
-                item.isin === isin ? { ...item, status } : item
-            ));
-        });
-
-        socket.on('price_update_item', ({ isin, success, data, error, cached }) => {
-            // The server converts every foreign quote to EUR; a non-EUR currency
-            // here means that conversion failed, and storing the number would
-            // silently mix currencies in a portfolio valued entirely in euro.
-            const wrongCurrency = success && !!data?.currency && data.currency !== 'EUR';
-            const usable = success && !wrongCurrency;
-
-            setPriceUpdateItems(prev => prev.map(item => {
-                if (item.isin === isin) {
-                    return {
-                        ...item,
-                        status: usable ? 'success' : 'error',
-                        price: data?.currentPrice,
-                        currency: data?.currency,
-                        sourceCurrency: data?.sourceCurrency,
-                        fxRate: data?.fxRate,
-                        spreadPercent: data?.spreadPercent,
-                        volatility: data?.volatility,
-                        indexationCoefficient: data?.indexationCoefficient,
-                        error: wrongCurrency
-                            ? `Price is in ${data.currency} and could not be converted to EUR`
-                            : error,
-                        cached: !!cached
-                    };
-                }
-                return item;
-            }));
-
-            if (usable && data && data.currentPrice) {
-                updateMarketData(isin, data.currentPrice, data.lastUpdated, { spreadPercent: data.spreadPercent, volatility: data.volatility, indexationCoefficient: data.indexationCoefficient });
-                // Accumulate today's point so every regular price update also
-                // grows the local history (CPRAM only ever grows this way).
-                snapshotBufferRef.current.push({
-                    isin,
-                    price: data.currentPrice,
-                    date: (data.lastUpdated || new Date().toISOString()).slice(0, 10),
-                });
-            }
-        });
-
-        socket.on('price_update_complete', () => {
-            flushSnapshotBuffer();
-            setIsUpdateComplete(true);
-        });
-
-        socket.on('price_update_error', ({ message }) => {
-            console.error('Socket Global Error:', message);
-            flushSnapshotBuffer();
-            setPriceUpdateItems(prev => prev.map(item =>
-                (item.status === 'pending' || item.status === 'processing')
-                    ? { ...item, status: 'error', error: message }
-                    : item
-            ));
-            setIsUpdateComplete(true);
-        });
-
-        // History updates share the modal plumbing with price updates
-        socket.on('history_update_progress', ({ isin, status }) => {
-            setPriceUpdateItems(prev => prev.map(item =>
-                item.isin === isin ? { ...item, status } : item
-            ));
-        });
-
-        socket.on('history_update_item', ({ isin, success, data, error, cached }) => {
-            // Same currency guard as price updates: a series the server couldn't
-            // convert must not be merged into the ticker's euro history.
-            const wrongCurrency = success && !!data?.currency && data.currency !== 'EUR';
-            const usable = success && !wrongCurrency;
-
-            setPriceUpdateItems(prev => prev.map(item => {
-                if (item.isin === isin) {
-                    const lastPoint = data?.points?.[data.points.length - 1];
-                    return {
-                        ...item,
-                        status: usable ? 'success' : 'error',
-                        price: lastPoint?.price,
-                        currency: data?.currency,
-                        sourceCurrency: data?.sourceCurrency,
-                        fxRate: data?.fxRate,
-                        fxBasis: data?.fxBasis,
-                        pointsCount: data?.points?.length,
-                        error: wrongCurrency
-                            ? `History is in ${data.currency} and could not be converted to EUR`
-                            : error,
-                        cached: !!cached
-                    };
-                }
-                return item;
-            }));
-
-            if (usable && Array.isArray(data?.points) && data.points.length > 0) {
-                historyBufferRef.current.push({
-                    isin,
-                    points: data.points.map((p: { date: string; price: number }) => [p.date, p.price] as PricePoint),
-                    granularity: data.granularity === 'M' ? 'M' : 'D',
-                    priceBasis: data.priceBasis,
-                });
-            }
-        });
-
-        socket.on('history_update_complete', () => {
-            flushHistoryBuffer();
-            setIsUpdateComplete(true);
-        });
-
-        socket.on('history_update_error', ({ message }) => {
-            console.error('Socket History Error:', message);
-            flushHistoryBuffer();
-            setPriceUpdateItems(prev => prev.map(item =>
-                (item.status === 'pending' || item.status === 'processing')
-                    ? { ...item, status: 'error', error: message }
-                    : item
-            ));
-            setIsUpdateComplete(true);
-        });
-
-        // Handle Disconnection / Network Error
-        const handleNetworkError = (reason: string) => {
-            console.warn('Socket disconnected/error:', reason);
-            setPriceUpdateItems(prev => prev.map(item =>
-                (item.status === 'pending' || item.status === 'processing')
-                    ? { ...item, status: 'error', error: `Network Error: ${reason}` }
-                    : item
-            ));
-            setIsUpdateComplete(true);
-        };
-
-        socket.on('disconnect', (reason) => handleNetworkError(reason.toString()));
-        socket.on('connect_error', (err) => handleNetworkError(err.message));
-
-        return () => {
-            socket.off('price_update_progress');
-            socket.off('price_update_item');
-            socket.off('price_update_complete');
-            socket.off('price_update_error');
-            socket.off('history_update_progress');
-            socket.off('history_update_item');
-            socket.off('history_update_complete');
-            socket.off('history_update_error');
-            socket.off('disconnect');
-            socket.off('connect_error');
-        };
-    }, [socket]);
 
     // Migration Effect 3: Migrate free-text portfolios to Portfolio entities
     useEffect(() => {
@@ -1844,14 +1823,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsUpdateComplete(false);
         setIsPriceModalOpen(true);
 
-        // Emit socket event
-        if (socket) {
-            socket.emit('request_price_update', { tokens, privateKey: trimmedKey || undefined });
-        } else {
-            console.error('Socket not connected');
-            setPriceUpdateItems(prev => prev.map(t => ({ ...t, status: 'error', error: 'Socket disconnected' })));
-            setIsUpdateComplete(true);
-        }
+        updateClientRef.current?.start('price', tokens, trimmedKey || undefined);
     };
 
     const refreshHistory = async () => {
@@ -1902,13 +1874,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsUpdateComplete(false);
         setIsPriceModalOpen(true);
 
-        if (socket) {
-            socket.emit('request_history_update', { tokens, privateKey: trimmedKey || undefined });
-        } else {
-            console.error('Socket not connected');
-            setPriceUpdateItems(prev => prev.map(t => ({ ...t, status: 'error', error: 'Socket disconnected' })));
-            setIsUpdateComplete(true);
-        }
+        updateClientRef.current?.start('history', tokens, trimmedKey || undefined);
     };
 
     const importPriceHistory = (history: PriceHistoryMap, mode: 'merge' | 'replace'): boolean => {
@@ -4393,6 +4359,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 onClose={() => setIsPriceModalOpen(false)}
                 items={priceUpdateItems}
                 isComplete={isUpdateComplete}
+                isReconnecting={isReconnecting}
                 title={priceModalTitle}
             />
         </PortfolioContext.Provider>

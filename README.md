@@ -549,6 +549,7 @@ Without a private-tier key, the update starts with the **public-tier notice** (t
 ![Updating prices](screenshots/updating_prices.png)
 
 - Per-ISIN progress with success / error states; one failing asset never aborts the batch.
+- **Survives the background.** The update runs on the server, so locking the phone or switching app (iOS suspends the page and drops its connection) does not stop it: on return the app reconnects and collects what it missed, even if the browser reloaded the tab. Results wait up to 30 minutes (`UPDATE_JOB_TTL_MS`), in memory only — if the server restarted meanwhile, the app asks again for the missing assets.
 - Where the source exposes it, the result also shows **bid/ask spread %** and **volatility %**; public-tier results are flagged *cached · may be delayed*:
 
 ![Prices updated](screenshots/updating_prices_done.png)

@@ -28,10 +28,11 @@ interface Props {
     onClose: () => void;
     items: PriceUpdateItem[];
     isComplete: boolean;
+    isReconnecting?: boolean;
     title?: string;
 }
 
-const PriceUpdateModal: React.FC<Props> = ({ isOpen, onClose, items, isComplete, title = 'Updating Prices' }) => {
+const PriceUpdateModal: React.FC<Props> = ({ isOpen, onClose, items, isComplete, isReconnecting = false, title = 'Updating Prices' }) => {
     const listRef = useRef<HTMLDivElement>(null);
 
     // Auto-scroll to bottom as items update
@@ -51,6 +52,14 @@ const PriceUpdateModal: React.FC<Props> = ({ isOpen, onClose, items, isComplete,
                     {title}
                     {!isComplete && <span className="loader-spinner" style={{ width: '20px', height: '20px', border: '3px solid var(--text-muted)', borderTop: '3px solid var(--color-primary)', borderRadius: '50%', animation: 'spin 1s linear infinite' }}></span>}
                 </h3>
+
+                {!isComplete && (
+                    <p style={{ margin: '0 0 0.75rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                        {isReconnecting
+                            ? 'Reconnecting to the server…'
+                            : 'Runs on the server: you can leave the app, results arrive when you come back.'}
+                    </p>
+                )}
 
                 <div ref={listRef} style={{ flex: 1, overflowY: 'auto', marginBottom: '1rem', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', padding: '0.5rem' }}>
                     <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>

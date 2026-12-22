@@ -23,6 +23,7 @@ import { fetchAlifondQuote, compartoFromTicker } from './alifond.js';
 import { NON_ISIN_SOURCES } from './sources.js';
 import { amountToEur } from './fx.js';
 import { getDepositFacilityRates } from './ecbRates.js';
+import { attachJob, createJob, detachSocket, dropJob, getJob } from './updateJobs.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -660,7 +661,7 @@ io.on('connection', (socket) => {
     console.log('New client connected', socket.id);
     let socketRequestTimestamps = [];
 
-    socket.on('request_price_update', async (payload) => {
+    socket.on('request_price_update', async (payload, ack) => {
         // Accept both the legacy bare-array payload and the new
         // { tokens, privateKey } envelope.
         let tokens, privateKey;
@@ -672,6 +673,15 @@ io.on('connection', (socket) => {
             privateKey = payload?.privateKey;
         }
 
+        if (typeof ack === 'function') ack();
+        const jobId = payload?.jobId;
+        // A request repeated over a shaky connection joins the job it already started.
+        const running = getJob(jobId);
+        if (running) {
+            attachJob(running, socket);
+            return;
+        }
+
         const isPrivateTier = isValidPrivateTierKey(privateKey);
 
         // Per-socket sliding-window rate limit applies to the public tier only.
@@ -679,7 +689,7 @@ io.on('connection', (socket) => {
             const now = Date.now();
             socketRequestTimestamps = socketRequestTimestamps.filter(t => now - t < SOCKET_RATE_WINDOW_MS);
             if (socketRequestTimestamps.length >= SOCKET_RATE_LIMIT) {
-                socket.emit('price_update_error', { message: 'Too many price requests, please retry in a minute.' });
+                socket.emit('price_update_error', { jobId, message: 'Too many price requests, please retry in a minute.' });
                 return;
             }
             socketRequestTimestamps.push(now);
@@ -689,9 +699,13 @@ io.on('connection', (socket) => {
 
         const validationError = validateTokens(tokens);
         if (validationError) {
-            socket.emit('price_update_error', { message: validationError });
+            socket.emit('price_update_error', { jobId, message: validationError });
             return;
         }
+
+        // From here on results go to the job, not to this socket: the client
+        // may be suspended and come back on another connection.
+        const job = createJob({ id: jobId, kind: 'price', tokens, socket });
 
         try {
             if (isPrivateTier) {
@@ -700,9 +714,9 @@ io.on('connection', (socket) => {
                 await runExclusivePrivate(() => withBrowser(async (page) => {
                     for (const token of tokens) {
                         const { isin, source = 'ETF' } = token;
-                        socket.emit('price_update_progress', { isin, status: 'processing' });
+                        job.processing(isin);
                         const result = await scrapeToken(page, isin, source);
-                        socket.emit('price_update_item', result);
+                        job.item(result);
                     }
                 }));
             } else {
@@ -711,13 +725,13 @@ io.on('connection', (socket) => {
                 const uncached = [];
                 for (const token of tokens) {
                     const { isin, source = 'ETF' } = token;
-                    socket.emit('price_update_progress', { isin, status: 'processing' });
+                    job.processing(isin);
                     // In local development, always re-scrape so changes to the
                     // scraping logic can be verified without waiting out the
                     // public-tier cache TTL.
                     const cached = isProduction ? getCached(source, isin) : null;
                     if (cached) {
-                        socket.emit('price_update_item', { ...cached, cached: true });
+                        job.item({ ...cached, cached: true });
                     } else {
                         uncached.push(token);
                     }
@@ -739,7 +753,7 @@ io.on('connection', (socket) => {
                                 try {
                                     const result = await scrapeToken(page, isin, source);
                                     if (result.success && isProduction) setCached(source, isin, result);
-                                    socket.emit('price_update_item', result);
+                                    job.item(result);
                                 } finally {
                                     endPublicWork();
                                 }
@@ -748,7 +762,7 @@ io.on('connection', (socket) => {
                     } catch (slotErr) {
                         // Couldn't get a slot (server saturated): mark the uncached ISINs as failed.
                         for (const token of uncached) {
-                            socket.emit('price_update_item', { isin: token.isin, success: false, error: slotErr.message });
+                            job.item({ isin: token.isin, success: false, error: slotErr.message });
                         }
                     } finally {
                         if (slotAcquired) releasePublicSlot();
@@ -757,17 +771,26 @@ io.on('connection', (socket) => {
             }
 
             // Finished all
-            socket.emit('price_update_complete', { message: 'All requested prices processed' });
+            job.complete('All requested prices processed');
 
         } catch (globalError) {
             console.error('Global puppeteer error:', globalError);
-            socket.emit('price_update_error', { message: 'Server error while fetching prices. Please try again.' });
+            job.fail('Server error while fetching prices. Please try again.');
         }
     });
 
-    socket.on('request_history_update', async (payload) => {
+    socket.on('request_history_update', async (payload, ack) => {
         const tokens = payload?.tokens;
         const privateKey = payload?.privateKey;
+        if (typeof ack === 'function') ack();
+        const jobId = payload?.jobId;
+        // A request repeated over a shaky connection joins the job it already started.
+        const running = getJob(jobId);
+        if (running) {
+            attachJob(running, socket);
+            return;
+        }
+
         const isPrivateTier = isValidPrivateTierKey(privateKey);
 
         // Same per-socket sliding window as price updates: history fetches hit
@@ -776,7 +799,7 @@ io.on('connection', (socket) => {
             const now = Date.now();
             socketRequestTimestamps = socketRequestTimestamps.filter(t => now - t < SOCKET_RATE_WINDOW_MS);
             if (socketRequestTimestamps.length >= SOCKET_RATE_LIMIT) {
-                socket.emit('history_update_error', { message: 'Too many price requests, please retry in a minute.' });
+                socket.emit('history_update_error', { jobId, message: 'Too many price requests, please retry in a minute.' });
                 return;
             }
             socketRequestTimestamps.push(now);
@@ -786,17 +809,21 @@ io.on('connection', (socket) => {
 
         const validationError = validateTokens(tokens);
         if (validationError) {
-            socket.emit('history_update_error', { message: validationError });
+            socket.emit('history_update_error', { jobId, message: validationError });
             return;
         }
+
+        // From here on results go to the job, not to this socket: the client
+        // may be suspended and come back on another connection.
+        const job = createJob({ id: jobId, kind: 'history', tokens, socket });
 
         try {
             if (isPrivateTier) {
                 await runExclusivePrivate(async () => {
                     for (const token of tokens) {
-                        socket.emit('history_update_progress', { isin: token.isin, status: 'processing' });
+                        job.processing(token.isin);
                         const result = await fetchHistoryForToken(token, { withBrowserFn: withBrowser });
-                        socket.emit('history_update_item', result);
+                        job.item(result);
                     }
                 });
             } else {
@@ -805,10 +832,10 @@ io.on('connection', (socket) => {
                 const uncached = [];
                 for (const token of tokens) {
                     const { isin, source = 'ETF', beginDate = '' } = token;
-                    socket.emit('history_update_progress', { isin, status: 'processing' });
+                    job.processing(isin);
                     const cached = isProduction ? getCached(`hist:${beginDate}:${source}`, isin) : null;
                     if (cached) {
-                        socket.emit('history_update_item', { ...cached, cached: true });
+                        job.item({ ...cached, cached: true });
                     } else {
                         uncached.push(token);
                     }
@@ -827,14 +854,14 @@ io.on('connection', (socket) => {
                             try {
                                 const result = await fetchHistoryForToken(token, { withBrowserFn: withBrowser });
                                 if (result.success && isProduction) setCached(`hist:${beginDate}:${source}`, isin, result);
-                                socket.emit('history_update_item', result);
+                                job.item(result);
                             } finally {
                                 endPublicWork();
                             }
                         }
                     } catch (slotErr) {
                         for (const token of uncached) {
-                            socket.emit('history_update_item', { isin: token.isin, success: false, error: slotErr.message });
+                            job.item({ isin: token.isin, success: false, error: slotErr.message });
                         }
                     } finally {
                         if (slotAcquired) releasePublicSlot();
@@ -842,15 +869,27 @@ io.on('connection', (socket) => {
                 }
             }
 
-            socket.emit('history_update_complete', { message: 'All requested histories processed' });
+            job.complete('All requested histories processed');
 
         } catch (globalError) {
             console.error('Global history error:', globalError);
-            socket.emit('history_update_error', { message: 'Server error while fetching price history. Please try again.' });
+            job.fail('Server error while fetching price history. Please try again.');
         }
     });
 
+    // Back from a suspension or a reload: replay what the client missed.
+    socket.on('resume_update', (payload, ack) => {
+        if (typeof ack !== 'function') return;
+        const job = getJob(payload?.jobId);
+        if (!job) return ack({ found: false });
+        ack({ found: true, isins: job.isins });
+        attachJob(job, socket, payload.isins);
+    });
+
+    socket.on('update_received', (payload) => dropJob(payload?.jobId));
+
     socket.on('disconnect', () => {
+        detachSocket(socket);
         console.log('Client disconnected', socket.id);
     });
 });
