@@ -359,6 +359,23 @@ async function scrollAndShoot(page, base) {
     }
   }
 
+  // Portfolio chips: a selection of the first two, then back to everything —
+  // the choice is persisted and must not leak into the later shots.
+  const clickStats = (selector, label) => page.evaluate((selector, label) => {
+    [...document.querySelectorAll(selector)].find((b) => b.textContent.trim() === label)?.click();
+  }, selector, label);
+  await clickStats('.stats-tab', 'Overview');
+  await clickStats('.stats-scope-actions button', 'None');
+  for (const i of [0, 1]) {
+    await sleep(200);
+    await page.evaluate((i) => document.querySelectorAll('.stats-scope-chip')[i]?.click(), i);
+  }
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await sleep(2200);
+  await shot(page, 'stats_portfolio_filter');
+  await clickStats('.stats-scope-actions button', 'All');
+  await sleep(300);
+
   // ---------- FUND RELOCATION ----------
   console.log('Capital Allocation');
   await navTo(page, 'Capital Allocation');

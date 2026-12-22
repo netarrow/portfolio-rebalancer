@@ -98,6 +98,12 @@ A composition deep-dive across portfolios and macro exposure.
 ![Stats — macro allocation](screenshots/stats_middle.png)
 ![Stats — per portfolio](screenshots/stats_bottom.png)
 
+- **Portfolio chips** — one toggle per portfolio, above the tabs: switch some off and every figure and chart on the page (all three tabs, risk metrics included) is recomputed on what is left, with the counted value shown against the total. *All* / *None* are there to get to a single portfolio in two taps.
+  - A portfolio brings along the broker cash earmarked to it. Cash earmarked to nobody, and transactions with no portfolio, sit under their own **Unassigned** chip, so the chips always add up to the full total.
+  - A sub-portfolio left on without its parent is read as a portfolio of its own: it leaves the group and counts at its own goal in the pyramid.
+  - The selection is remembered on the device, applies to Stats only, and adds to the family/person/illiquid scope chips. Portfolios created later are counted by default.
+
+![Stats — portfolio chips](screenshots/stats_portfolio_filter.png)
 - **Portfolio Pyramid** — wealth distribution by goal category (Growth → Protection → Security → Liquidity).
   - Parent/child groups count as **one portfolio**, so a sleeve carrying a *different* goal than its parent — the usual case for, say, a rolling bond ETF inside a growth core — is counted at the parent's level and drawn as a **lighter shade of that level's colour**, with its own goal named on hover. That is a re-bucketing, never a re-count: the pyramid's total is identical either way, and `nativeValue + Σ inherited === value` at every level. A portfolio with no goal at all stays outside the pyramid, group member or not — exactly as before.
 

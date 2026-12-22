@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
+import type { Asset, Broker } from '../../types';
 import type { FinancialGoal } from '../../utils/goalCalculations';
 import { aggregateMacroValues, PENSION_FUND_BOND_SHARE, PENSION_FUND_EQUITY_SHARE } from '../../utils/macroAggregation';
 
@@ -10,11 +11,23 @@ const CLASS_ORDER = ['Stock', 'Bond', 'Commodity', 'Crypto', 'PensionFund'];
 
 const fmt = (v: number) => `€${Math.round(v).toLocaleString('it-IT')}`;
 
-const MacroStats: React.FC = () => {
-    // Scoped: respects the family/illiquid asset-scope toggles
-    const { scopedAssets: assets, scopedBrokers: brokers, macroAllocations, goalAllocations } = usePortfolio();
+interface MacroStatsProps {
+    /** Holdings and brokers already narrowed to what the Stats page counts. */
+    assets: Asset[];
+    brokers: Broker[];
+    /** Identifies the portfolio selection behind them. */
+    scopeKey: string;
+}
 
-    const [simulatedValues, setSimulatedValues] = useState<Record<string, number> | null>(null);
+const MacroStats: React.FC<MacroStatsProps> = ({ assets, brokers, scopeKey }) => {
+    const { macroAllocations, goalAllocations } = usePortfolio();
+
+    // A simulation holds euro amounts, so it only makes sense for the selection
+    // it was started on: changing the selection drops it.
+    const [simulation, setSimulation] = useState<{ scopeKey: string; values: Record<string, number> } | null>(null);
+    const simulatedValues = simulation?.scopeKey === scopeKey ? simulation.values : null;
+    const setSimulatedValues = (values: Record<string, number> | null) =>
+        setSimulation(values && { scopeKey, values });
     const [includeCash, setIncludeCash] = useState(true);
 
     const stats = useMemo(() => {

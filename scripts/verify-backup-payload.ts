@@ -121,6 +121,7 @@ const LOCAL_ONLY = new Set([
     'portfolio_ynab_config',              // API key (goals-group fields travel separately)
     'portfolio_ynab_categories',          // snapshot, refetched from YNAB
     'portfolio_ynab_spending_history',    // rebuilt from YNAB with one sync
+    'portfolio_stats_excluded_portfolios', // per-device view preference
     'portfolio_risk_free_rate',           // per-device view preference
     'portfolio_broker_reserve_allocated_cash', // per-device view preference
     'portfolio_relocation_queue',         // Capital Allocation draft, rebuilt in a click

@@ -8,6 +8,7 @@ import { tintForInherited } from '../../utils/colorTint';
 import type { Asset, Transaction, PriceHistoryMap } from '../../types';
 import { CASH_TICKER_PREFIX, getCashTicker } from '../../types';
 import MacroStats from './MacroStats';
+import PortfolioScopeChips, { type PortfolioScopeChip } from './PortfolioScopeChips';
 import RiskMetricsRow from '../Performance/RiskMetrics';
 import { getPortfolioValueSeries, getCashFlowsByDate, computeReturnStats, type RatePoint } from '../../utils/performanceCalculations';
 import {
@@ -17,6 +18,7 @@ import {
     GROUP_MEMBER_COLORS,
     type GroupAggregate,
 } from '../../utils/portfolioGroups';
+import { applyPortfolioScope, portfoliosInTreeOrder, UNASSIGNED_PORTFOLIO_ID } from '../../utils/portfolioScope';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useEcbDepositRates } from '../../hooks/useEcbDepositRates';
 import './Dashboard.css';
@@ -587,11 +589,55 @@ export const GoalDistributionChart: React.FC<{ data: GoalSegment[]; total: numbe
     );
 };
 
+const PORTFOLIO_COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#6366F1', '#14B8A6'];
+const UNASSIGNED_COLOR = '#6B7280';
+
 type StatsTab = 'global' | 'portfolio' | 'broker';
 
 const AllocationCharts: React.FC = () => {
     // Scoped: respects the family/illiquid asset-scope toggles
-    const { scopedTransactions: transactions, assetSettings, marketData, portfolios, scopedBrokers: brokers, goals, priceHistory } = usePortfolio();
+    const {
+        scopedTransactions, scopedBrokers, scopedAssets, portfolios: allPortfolios,
+        assetSettings, marketData, goals, priceHistory,
+    } = usePortfolio();
+
+    // On top of that, the portfolio chips. Everything below reads the narrowed
+    // transactions/brokers/portfolios, so every tab follows the selection.
+    const [excludedPortfolioIds, setExcludedPortfolioIds] = useLocalStorage<string[]>('portfolio_stats_excluded_portfolios', []);
+
+    const { portfolios, transactions, brokers } = useMemo(
+        () => applyPortfolioScope(
+            { portfolios: allPortfolios, transactions: scopedTransactions, brokers: scopedBrokers },
+            excludedPortfolioIds
+        ),
+        [allPortfolios, scopedTransactions, scopedBrokers, excludedPortfolioIds]
+    );
+
+    const scopeChips = useMemo((): PortfolioScopeChip[] => [
+        ...portfoliosInTreeOrder(allPortfolios).map(({ portfolio, isChild }, i) => ({
+            id: portfolio.id,
+            name: portfolio.name,
+            color: PORTFOLIO_COLORS[i % PORTFOLIO_COLORS.length],
+            isChild,
+        })),
+        {
+            id: UNASSIGNED_PORTFOLIO_ID,
+            name: 'Unassigned',
+            color: UNASSIGNED_COLOR,
+            title: 'Broker cash not earmarked to any portfolio, and transactions with no portfolio',
+        },
+    ], [allPortfolios]);
+
+    // Fixed per portfolio, so toggling a chip never repaints the others.
+    const portfolioColor = useMemo(
+        () => Object.fromEntries(scopeChips.map(c => [c.id, c.color])) as Record<string, string>,
+        [scopeChips]
+    );
+
+    const activeChips = scopeChips.filter(c => !excludedPortfolioIds.includes(c.id));
+    const isPortfolioFiltered = activeChips.length < scopeChips.length;
+    const scopeKey = activeChips.map(c => c.id).join('|');
+
     const [activeTab, setActiveTab] = useState<StatsTab>('global');
     // Overview "Value by Portfolio" pie: one slice per portfolio, or one per
     // parent/child group. View-only, so it isn't persisted.
@@ -614,8 +660,14 @@ const AllocationCharts: React.FC = () => {
     }, [transactions, priceHistory, riskRange, riskFreeRate, ecbRates]);
 
     // 1. Total / All (including virtual cash assets from all portfolios)
+    const baseAssets = useMemo(
+        () => transactions === scopedTransactions
+            ? scopedAssets
+            : calculateAssets(transactions, assetSettings, marketData).assets,
+        [transactions, scopedTransactions, scopedAssets, assetSettings, marketData]
+    );
+
     const totalAssets = useMemo(() => {
-        const baseAssets = calculateAssets(transactions, assetSettings, marketData).assets;
         // Collect cash assets from all portfolios, avoiding duplicates per broker
         const seenBrokerPortfolio = new Set<string>();
         const allCashAssets: Asset[] = [];
@@ -630,7 +682,7 @@ const AllocationCharts: React.FC = () => {
             });
         });
         return [...baseAssets, ...allCashAssets];
-    }, [transactions, assetSettings, marketData, brokers, portfolios]);
+    }, [baseAssets, brokers, portfolios]);
 
     // 2. Portfolio Contribution
     const portfolioContributionData = useMemo(() => {
@@ -998,9 +1050,12 @@ const AllocationCharts: React.FC = () => {
         return bAssets.some(a => a.currentValue > 0);
     });
 
-    if (totalAssets.length === 0 || totalAssets.every(a => a.currentValue === 0)) {
-        if (investedVsLiquidityData.length === 0) return null;
-    }
+    const isEmpty = totalAssets.every(a => a.currentValue === 0) && investedVsLiquidityData.length === 0;
+    if (isEmpty && !isPortfolioFiltered) return null;
+
+    const countedValue = baseAssets.reduce((s, a) => s + a.currentValue, 0) + actualLiquidity;
+    const unfilteredValue = scopedAssets.reduce((s, a) => s + a.currentValue, 0)
+        + scopedBrokers.reduce((s, b) => s + (b.currentLiquidity || 0), 0);
 
     const tabs: { key: StatsTab; label: string; show: boolean }[] = [
         { key: 'global', label: 'Overview', show: true },
@@ -1008,16 +1063,29 @@ const AllocationCharts: React.FC = () => {
         { key: 'broker', label: 'By Broker', show: brokers.length > 0 && hasBrokerData },
     ];
 
+    // The open tab can go away with the selection (no broker left with value).
+    const shownTab = tabs.some(t => t.show && t.key === activeTab) ? activeTab : 'global';
+
     return (
         <div className="charts-section">
             <h2 className="section-title" style={{ fontSize: '1.5rem', marginBottom: '1rem' }}>Portfolio Distribution</h2>
+
+            {allPortfolios.length > 0 && (
+                <PortfolioScopeChips
+                    chips={scopeChips}
+                    excludedIds={excludedPortfolioIds}
+                    onChange={setExcludedPortfolioIds}
+                    countedValue={countedValue}
+                    totalValue={unfilteredValue}
+                />
+            )}
 
             {/* Tab Bar */}
             <div className="stats-tab-bar">
                 {tabs.filter(t => t.show).map(t => (
                     <button
                         key={t.key}
-                        className={`stats-tab${activeTab === t.key ? ' active' : ''}`}
+                        className={`stats-tab${shownTab === t.key ? ' active' : ''}`}
                         onClick={() => setActiveTab(t.key)}
                     >
                         {t.label}
@@ -1025,8 +1093,16 @@ const AllocationCharts: React.FC = () => {
                 ))}
             </div>
 
+            {isEmpty && (
+                <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '2rem 1rem' }}>
+                    {activeChips.length === 0
+                        ? 'No portfolio selected — turn on at least one chip above to see its statistics.'
+                        : 'The selected portfolios hold nothing yet.'}
+                </p>
+            )}
+
             {/* Overview Tab */}
-            {activeTab === 'global' && (
+            {!isEmpty && shownTab === 'global' && (
                 <>
                     {netWorthRiskMetrics && (
                         <div style={{ marginBottom: '2rem' }}>
@@ -1038,13 +1114,13 @@ const AllocationCharts: React.FC = () => {
                             </div>
                             <RiskMetricsRow
                                 stats={netWorthRiskMetrics}
-                                title={`Net Worth — ${RISK_RANGE_LABEL[riskRange]}`}
+                                title={`${isPortfolioFiltered ? 'Selected portfolios' : 'Net Worth'} — ${RISK_RANGE_LABEL[riskRange]}`}
                                 riskFreePct={riskFreeRate}
                             />
                         </div>
                     )}
 
-                    <MacroStats />
+                    <MacroStats assets={baseAssets} brokers={brokers} scopeKey={scopeKey} />
                     <div style={{ margin: '3rem 0', borderTop: '1px solid var(--border-color)' }} />
 
                     {goalChartData.length > 0 && goalChartTotal > 0 && (
@@ -1133,8 +1209,8 @@ const AllocationCharts: React.FC = () => {
                                                         fill="#8884d8"
                                                         dataKey="value"
                                                     >
-                                                        {pieData.map((_, index) => (
-                                                            <Cell key={`cell-${index}`} fill={['#3B82F6', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#6366F1', '#14B8A6'][index % 7]} />
+                                                        {pieData.map(d => (
+                                                            <Cell key={d.id} fill={portfolioColor[d.id]} />
                                                         ))}
                                                     </Pie>
                                                     <Tooltip content={<CustomTooltip />} />
@@ -1179,7 +1255,7 @@ const AllocationCharts: React.FC = () => {
                     )}
 
                     <DistributionRow
-                        title="Total / All Portfolios"
+                        title={isPortfolioFiltered ? `Total / Selected: ${activeChips.map(c => c.name).join(', ')}` : 'Total / All Portfolios'}
                         assets={totalAssets}
                         showCashToggle
                     />
@@ -1187,7 +1263,7 @@ const AllocationCharts: React.FC = () => {
             )}
 
             {/* By Portfolio Tab */}
-            {activeTab === 'portfolio' && (
+            {shownTab === 'portfolio' && (
                 <>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.5rem' }}>
                         <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Risk Metrics by group and portfolio — {RISK_RANGE_LABEL[riskRange]}</span>
@@ -1252,7 +1328,7 @@ const AllocationCharts: React.FC = () => {
             )}
 
             {/* By Broker Tab */}
-            {activeTab === 'broker' && (
+            {shownTab === 'broker' && (
                 <>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.5rem' }}>
                         <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Risk Metrics by broker — {RISK_RANGE_LABEL[riskRange]}</span>
