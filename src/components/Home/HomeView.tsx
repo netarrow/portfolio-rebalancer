@@ -3,7 +3,7 @@ import { usePortfolio } from '../../context/PortfolioContext';
 import { isVirtualBondTicker } from '../../types';
 import { aggregateMacroValues } from '../../utils/macroAggregation';
 import {
-    computeXIRR, getCashFlowsByDate, getNetWorthSeries, getPortfolioValueSeries, type ValuePoint,
+    computeXIRR, getCashFlowsByDate, getPortfolioValueSeries,
 } from '../../utils/performanceCalculations';
 import { buildGoalFlowPlan } from '../../utils/goalFlows';
 import { generateInstalments } from '../../utils/pacSchedule';
@@ -13,6 +13,7 @@ import EmptyState from '../Dashboard/EmptyState';
 import QuickActions from './QuickActions';
 import { CoherenceRows, PerformanceCard, SafetyCard, SpendingCard } from './HomeIndicators';
 import { useSpendingFigures } from './useSpendingFigures';
+import WealthHero, { Kpi } from './WealthHero';
 import GroupRatioCard from './GroupRatioCard';
 import PortfolioTotalsCard from './PortfolioTotalsCard';
 import AssetClassTotalsCard from './AssetClassTotalsCard';
@@ -28,44 +29,12 @@ const DAY = 86_400_000;
 const isoDay = (d: Date) => d.toLocaleDateString('sv-SE');
 const eur = (v: number, digits = 0) => `€${v.toLocaleString('en-IE', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 const signedEur = (v: number) => `${v >= 0 ? '+' : '−'}${eur(Math.abs(v))}`;
-const pct = (v: number | null | undefined, digits = 1) => v == null || !Number.isFinite(v) ? '—' : `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(digits)}%`;
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-IE', { day: 'numeric', month: 'short' });
-
-/** The last point on or before `date`. */
-const valueAt = (series: ValuePoint[], date: string): number | null => {
-    let v: number | null = null;
-    for (const p of series) { if (p.date > date) break; v = p.value; }
-    return v;
-};
 
 const MACRO_COLORS: Record<string, string> = {
     Stock: '#6366f1', Bond: '#10b981', Commodity: '#f59e0b', Crypto: '#ec4899', Cash: '#64748b',
 };
 const MACRO_LABEL: Record<string, string> = { Stock: 'Equity', Bond: 'Bonds', Commodity: 'Commodities', Crypto: 'Crypto', Cash: 'Cash' };
-
-/** A filled area of the series, scaled to its own min/max. */
-const Sparkline: React.FC<{ series: ValuePoint[]; up: boolean }> = ({ series, up }) => {
-    if (series.length < 2) return null;
-    const W = 600, H = 120;
-    const values = series.map(p => p.value);
-    const min = Math.min(...values), max = Math.max(...values);
-    const span = max - min || 1;
-    const pts = series.map((p, i) => [(i / (series.length - 1)) * W, H - 8 - ((p.value - min) / span) * (H - 16)]);
-    const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-    const color = up ? 'var(--color-success)' : 'var(--color-danger)';
-    return (
-        <svg className="home-spark" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Net worth over the last 12 months">
-            <defs>
-                <linearGradient id="home-spark-fill" x1="0" x2="0" y1="0" y2="1">
-                    <stop offset="0%" stopColor={color} stopOpacity="0.28" />
-                    <stop offset="100%" stopColor={color} stopOpacity="0" />
-                </linearGradient>
-            </defs>
-            <path d={`${line} L${W},${H} L0,${H} Z`} fill="url(#home-spark-fill)" />
-            <path d={line} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" />
-        </svg>
-    );
-};
 
 interface UpcomingItem { date: string; icon: string; title: string; detail: string; target: HomeTarget }
 
@@ -87,23 +56,6 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
     // ── Wealth ──
     const liquidity = scopedBrokers.reduce((s, b) => s + (b.currentLiquidity || 0), 0);
     const netWorth = scopedSummary.totalValue + liquidity;
-    const unrealized = scopedSummary.totalValue - scopedSummary.totalCost;
-    const unrealizedPct = scopedSummary.totalCost > 0 ? (unrealized / scopedSummary.totalCost) * 100 : 0;
-
-    const yearAgo = isoDay(new Date(now.getTime() - 365 * DAY));
-    const nwSeries = useMemo(
-        () => getNetWorthSeries(scopedTransactions, priceHistory, { from: yearAgo, liquidity }),
-        [scopedTransactions, priceHistory, yearAgo, liquidity],
-    );
-    const lastNw = nwSeries[nwSeries.length - 1]?.value ?? netWorth;
-    const changeSince = (date: string) => {
-        const v = valueAt(nwSeries, date);
-        return v == null || v <= 0 ? null : { abs: lastNw - v, rel: ((lastNw - v) / v) * 100 };
-    };
-    const monthChange = changeSince(isoDay(new Date(now.getTime() - 30 * DAY)));
-    const ytdStart = `${now.getFullYear()}-01-01`;
-    const ytdChange = changeSince(ytdStart);
-    const yearChange = changeSince(yearAgo);
 
     // Returns on the invested part, flows removed (the Performance figures).
     const { base, flows, xirr } = useMemo(() => {
@@ -165,7 +117,6 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
         due: todos.filter(t => t.urgency === 'due').length,
         info: todos.filter(t => t.urgency === 'info').length,
     };
-    const trendUp = (yearChange?.abs ?? monthChange?.abs ?? 0) >= 0;
     const greeting = now.getHours() < 12 ? 'Good morning' : now.getHours() < 18 ? 'Good afternoon' : 'Good evening';
 
     return (
@@ -179,31 +130,20 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
             </header>
 
             {/* Wealth */}
-            <section className="home-card home-hero">
-                <div className="home-hero-main">
-                    <span className="home-label">Net worth</span>
-                    <span className="home-big">{eur(netWorth)}</span>
-                    <div className="home-deltas">
-                        {([['1M', monthChange], ['YTD', ytdChange], ['1Y', yearChange]] as const).map(([label, c]) => (
-                            <span key={label} className={`home-delta ${c == null ? '' : c.abs >= 0 ? 'is-up' : 'is-down'}`}>
-                                <b>{label}</b> {c == null ? '—' : `${signedEur(c.abs)} · ${pct(c.rel)}`}
-                            </span>
-                        ))}
-                    </div>
-                    <span className="home-footnote">Change in net worth, deposits and withdrawals included</span>
-                </div>
-                <button type="button" className="home-spark-wrap" onClick={() => onNavigate('performance')} title="Open Performance">
-                    <Sparkline series={nwSeries} up={trendUp} />
-                    <span className="home-spark-caption">Last 12 months →</span>
-                </button>
-                <div className="home-kpis">
-                    <Kpi label="Invested" value={eur(scopedSummary.totalValue)} sub={`${netWorth > 0 ? ((scopedSummary.totalValue / netWorth) * 100).toFixed(0) : 0}% of net worth`} />
-                    <Kpi label="Cash" value={eur(liquidity)} sub={freeCash >= 1 ? `${eur(freeCash)} ready to invest` : 'nothing idle'} tone={freeCash >= 1 ? 'accent' : undefined} />
-                    <Kpi label="Unrealized gain" value={signedEur(unrealized)} sub={pct(unrealizedPct)} tone={unrealized >= 0 ? 'up' : 'down'} />
-                    <Kpi label="Annualized" value={pct(xirr)} sub="money-weighted, since start" tone={xirr == null ? undefined : xirr >= 0 ? 'up' : 'down'} />
-                    {spending && <Kpi label="Savings / month" value={signedEur(spending.avgIncome - spending.avgSpending)} sub={spending.analysis.savingsRate == null ? 'YNAB' : `${(spending.analysis.savingsRate * 100).toFixed(0)}% of income`} tone={spending.avgIncome >= spending.avgSpending ? 'up' : 'down'} />}
-                </div>
-            </section>
+            <WealthHero
+                label="Net worth"
+                transactions={scopedTransactions}
+                priceHistory={priceHistory}
+                summary={scopedSummary}
+                liquidity={liquidity}
+                xirr={xirr}
+                now={now}
+                cashSub={freeCash >= 1 ? `${eur(freeCash)} ready to invest` : 'nothing idle'}
+                cashAccent={freeCash >= 1}
+                onOpenHistory={() => onNavigate('performance')}
+            >
+                {spending && <Kpi label="Savings / month" value={signedEur(spending.avgIncome - spending.avgSpending)} sub={spending.analysis.savingsRate == null ? 'YNAB' : `${(spending.analysis.savingsRate * 100).toFixed(0)}% of income`} tone={spending.avgIncome >= spending.avgSpending ? 'up' : 'down'} />}
+            </WealthHero>
 
             <QuickActions tracking={tracking} writebackInUse={writebackInUse} priceCount={priceTickers.length} />
 
@@ -340,13 +280,5 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
         </div>
     );
 };
-
-const Kpi: React.FC<{ label: string; value: string; sub?: string; tone?: 'up' | 'down' | 'accent' }> = ({ label, value, sub, tone }) => (
-    <div className="home-kpi">
-        <span className="home-label">{label}</span>
-        <span className={`home-kpi-value ${tone ? `is-${tone}` : ''}`}>{value}</span>
-        {sub && <span className="home-kpi-sub">{sub}</span>}
-    </div>
-);
 
 export default HomeView;

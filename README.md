@@ -104,6 +104,7 @@ A composition deep-dive across portfolios and macro exposure.
   - The selection is remembered on the device, applies to Stats only, and adds to the family/person/illiquid scope chips. Portfolios created later are counted by default.
 
 ![Stats — portfolio chips](screenshots/stats_portfolio_filter.png)
+- **Home cards and value history** — the Overview opens with the same cards as the Home (total value with its 1M/YTD/1Y change and KPIs, *Performance*, *Portfolios*, *Asset class totals*) plus a **value history** chart over 1M / 6M / 1Y / MAX, with or without cash, and the risk metrics of that same window. All of them follow the portfolio chips. Cash has no history of its own: it is anchored to today's figure.
 - **Portfolio Pyramid** — wealth distribution by goal category (Growth → Protection → Security → Liquidity).
   - Parent/child groups count as **one portfolio**, so a sleeve carrying a *different* goal than its parent — the usual case for, say, a rolling bond ETF inside a growth core — is counted at the parent's level and drawn as a **lighter shade of that level's colour**, with its own goal named on hover. That is a re-bucketing, never a re-count: the pyramid's total is identical either way, and `nativeValue + Σ inherited === value` at every level. A portfolio with no goal at all stays outside the pyramid, group member or not — exactly as before.
 

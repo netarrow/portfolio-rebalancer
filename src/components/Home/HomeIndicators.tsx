@@ -50,7 +50,7 @@ const Meter: React.FC<{ value: number; target: number }> = ({ value, target }) =
  * removed (time-weighted: deposits are not gains), and the risk figures the
  * Performance page computes on the same stream.
  */
-export const PerformanceCard: React.FC<{ base: ValuePoint[]; flows: Map<string, number>; now: Date; onOpen: () => void }> = ({ base, flows, now, onOpen }) => {
+export const PerformanceCard: React.FC<{ base: ValuePoint[]; flows: Map<string, number>; now: Date; onOpen?: () => void }> = ({ base, flows, now, onOpen }) => {
     const [riskFree] = useLocalStorage<number>('portfolio_risk_free_rate', 0);
     const { rates: ecbRates } = useEcbDepositRates();
     const m = useMemo(() => {
@@ -93,7 +93,7 @@ export const PerformanceCard: React.FC<{ base: ValuePoint[]; flows: Map<string, 
         <section className="home-card home-span">
             <div className="home-card-head">
                 <h3>Performance</h3>
-                <button type="button" className="home-link-inline" onClick={onOpen}>Performance →</button>
+                {onOpen && <button type="button" className="home-link-inline" onClick={onOpen}>Performance →</button>}
             </div>
             <div className="home-periods">
                 {m.periods.map(p => (

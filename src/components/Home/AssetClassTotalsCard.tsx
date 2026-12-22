@@ -30,7 +30,7 @@ const readPref = (): boolean => {
  * broker liquidity plus cash-like holdings — can be left out, so the shares
  * then read as the split of the invested part only.
  */
-const AssetClassTotalsCard: React.FC<{ assets: Asset[]; liquidity: number; onOpen: () => void }> = ({ assets, liquidity, onOpen }) => {
+const AssetClassTotalsCard: React.FC<{ assets: Asset[]; liquidity: number; onOpen?: () => void }> = ({ assets, liquidity, onOpen }) => {
     const [includeCash, setIncludeCash] = useState(readPref);
     const toggleCash = () => {
         const next = !includeCash;
@@ -77,7 +77,7 @@ const AssetClassTotalsCard: React.FC<{ assets: Asset[]; liquidity: number; onOpe
                             Include cash
                         </label>
                     )}
-                    <button type="button" className="home-link-inline" onClick={onOpen}>Stats →</button>
+                    {onOpen && <button type="button" className="home-link-inline" onClick={onOpen}>Stats →</button>}
                 </div>
             </div>
             <span className="home-muted">

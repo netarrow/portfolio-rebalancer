@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import { calculateAssets, injectCashAssets, isCashTicker } from '../../utils/portfolioCalculations';
+import type { PortfolioScopeInput } from '../../utils/portfolioScope';
 import { buildPortfolioTree } from '../../utils/portfolioGroups';
 
 const eur = (v: number) => `€${Math.round(v).toLocaleString('en-IE')}`;
@@ -17,13 +18,23 @@ interface Row {
     gainPct: number | null;
 }
 
+interface Props {
+    onOpen?: () => void;
+    /** A narrower selection than everything (the Stats portfolio chips). */
+    scope?: PortfolioScopeInput;
+}
+
 /**
  * Euro totals for every portfolio, in the Dashboard convention: invested value
  * plus the broker cash earmarked for it. Children sit indented under their
  * parent, with the group subtotal on the parent row's side.
  */
-const PortfolioTotalsCard: React.FC<{ onOpen: () => void }> = ({ onOpen }) => {
-    const { portfolios, scopedTransactions, scopedBrokers, effectiveAssetSettings, marketData } = usePortfolio();
+const PortfolioTotalsCard: React.FC<Props> = ({ onOpen, scope }) => {
+    const context = usePortfolio();
+    const { effectiveAssetSettings, marketData } = context;
+    const portfolios = scope?.portfolios ?? context.portfolios;
+    const scopedTransactions = scope?.transactions ?? context.scopedTransactions;
+    const scopedBrokers = scope?.brokers ?? context.scopedBrokers;
 
     const { rows, groupTotals, grandTotal, unassigned } = useMemo(() => {
         const rowOf = (id: string, name: string, depth: number): Row => {
@@ -68,7 +79,7 @@ const PortfolioTotalsCard: React.FC<{ onOpen: () => void }> = ({ onOpen }) => {
         <section className="home-card">
             <div className="home-card-head">
                 <h3>Portfolios</h3>
-                <button type="button" className="home-link-inline" onClick={onOpen}>Portfolios →</button>
+                {onOpen && <button type="button" className="home-link-inline" onClick={onOpen}>Portfolios →</button>}
             </div>
             <span className="home-muted">Invested value plus the broker cash earmarked for each portfolio</span>
             <ul className="home-ptotals">

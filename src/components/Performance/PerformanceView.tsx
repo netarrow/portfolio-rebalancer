@@ -5,6 +5,7 @@ import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useEcbDepositRates } from '../../hooks/useEcbDepositRates';
 import { getPortfolioValueSeries, getNetWorthSeries, getAssetPriceSeries, getCashFlowsByDate, getAssetDistributionFlows, computeTWR, computeXIRR, computeReturnStats, computeDrawdownAnalysis, type PortfolioScope } from '../../utils/performanceCalculations';
 import { buildPortfolioTree } from '../../utils/portfolioGroups';
+import ValueHistoryChart from './ValueHistoryChart';
 import AssetScopeToggles from '../Layout/AssetScopeToggles';
 import '../Dashboard/Dashboard.css';
 
@@ -197,51 +198,6 @@ const PerformanceView: React.FC = () => {
         }
         return Array.from(tickers).sort();
     }, [isAssetScope, scopeIdSet, scopeTx, priceHistory]);
-
-    const chartOptions = {
-        chart: {
-            id: 'performance-chart',
-            background: 'transparent',
-            toolbar: { show: false },
-            animations: { enabled: false },
-            // The chart keeps its initial frame: no drag/wheel/trackpad-pinch
-            // zoom, so a scroll gesture over it scrolls the page instead.
-            zoom: { enabled: false, allowMouseWheelZoom: false },
-            selection: { enabled: false }
-        },
-        theme: { mode: 'dark' as const },
-        colors: ['#3B82F6'],
-        fill: {
-            type: 'gradient',
-            gradient: { shadeIntensity: 0.6, opacityFrom: 0.35, opacityTo: 0.02 }
-        },
-        dataLabels: { enabled: false },
-        stroke: { curve: 'straight' as const, width: 2 },
-        xaxis: {
-            type: 'datetime' as const,
-            labels: { style: { colors: '#9ca3af' } }
-        },
-        yaxis: {
-            labels: {
-                formatter: (val: number) => isUnitPrice
-                    ? `€${val.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
-                    : `€${Math.round(val).toLocaleString()}`,
-                style: { colors: '#9ca3af' }
-            }
-        },
-        tooltip: {
-            theme: 'dark',
-            x: { format: 'dd MMM yyyy' },
-            y: {
-                formatter: (val: number) => `€${val.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
-            }
-        }
-    };
-
-    const chartSeries = [{
-        name: scopeLabel,
-        data: series.map(p => ({ x: p.date, y: Math.round(p.value * 100) / 100 }))
-    }];
 
     const firstValue = series[0]?.value ?? 0;
     const lastValue = series[series.length - 1]?.value ?? 0;
@@ -780,7 +736,7 @@ const PerformanceView: React.FC = () => {
                 </div>
             ) : (
                 <div style={{ background: 'var(--bg-card)', borderRadius: 'var(--radius-md)', padding: '1rem' }}>
-                    <Chart options={chartOptions} series={chartSeries} type="area" height={420} />
+                    <ValueHistoryChart name={scopeLabel} series={series} height={420} digits={isUnitPrice ? 2 : 0} />
                 </div>
             )}
         </div>

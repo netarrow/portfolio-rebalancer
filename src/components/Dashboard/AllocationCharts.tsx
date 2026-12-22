@@ -9,8 +9,15 @@ import type { Asset, Transaction, PriceHistoryMap } from '../../types';
 import { CASH_TICKER_PREFIX, getCashTicker } from '../../types';
 import MacroStats from './MacroStats';
 import PortfolioScopeChips, { type PortfolioScopeChip } from './PortfolioScopeChips';
+import WealthHero from '../Home/WealthHero';
+import PortfolioTotalsCard from '../Home/PortfolioTotalsCard';
+import AssetClassTotalsCard from '../Home/AssetClassTotalsCard';
+import { PerformanceCard } from '../Home/HomeIndicators';
+import ValueHistoryChart from '../Performance/ValueHistoryChart';
 import RiskMetricsRow from '../Performance/RiskMetrics';
-import { getPortfolioValueSeries, getCashFlowsByDate, computeReturnStats, type RatePoint } from '../../utils/performanceCalculations';
+import {
+    getPortfolioValueSeries, getNetWorthSeries, getCashFlowsByDate, computeReturnStats, computeTWR, computeXIRR, type RatePoint,
+} from '../../utils/performanceCalculations';
 import {
     buildPortfolioTree,
     aggregateGroup,
@@ -597,21 +604,23 @@ type StatsTab = 'global' | 'portfolio' | 'broker';
 const AllocationCharts: React.FC = () => {
     // Scoped: respects the family/illiquid asset-scope toggles
     const {
-        scopedTransactions, scopedBrokers, scopedAssets, portfolios: allPortfolios,
-        assetSettings, marketData, goals, priceHistory,
+        scopedTransactions, scopedBrokers, scopedAssets, scopedSummary, portfolios: allPortfolios,
+        // Virtual bonds included, as in scopedAssets.
+        effectiveAssetSettings: assetSettings, marketData, goals, priceHistory,
     } = usePortfolio();
 
     // On top of that, the portfolio chips. Everything below reads the narrowed
     // transactions/brokers/portfolios, so every tab follows the selection.
     const [excludedPortfolioIds, setExcludedPortfolioIds] = useLocalStorage<string[]>('portfolio_stats_excluded_portfolios', []);
 
-    const { portfolios, transactions, brokers } = useMemo(
+    const portfolioScope = useMemo(
         () => applyPortfolioScope(
             { portfolios: allPortfolios, transactions: scopedTransactions, brokers: scopedBrokers },
             excludedPortfolioIds
         ),
         [allPortfolios, scopedTransactions, scopedBrokers, excludedPortfolioIds]
     );
+    const { portfolios, transactions, brokers } = portfolioScope;
 
     const scopeChips = useMemo((): PortfolioScopeChip[] => [
         ...portfoliosInTreeOrder(allPortfolios).map(({ portfolio, isChild }, i) => ({
@@ -649,22 +658,45 @@ const AllocationCharts: React.FC = () => {
     const [riskFreeRate] = useLocalStorage<number>('portfolio_risk_free_rate', 0);
     const { rates: ecbRates } = useEcbDepositRates();
 
-    // Whole-account risk metrics (annualized return, volatility, Sharpe, max
-    // drawdown) over the selected window, derived from the same net-worth value
-    // series as the Performance view. Null when there isn't enough history yet.
-    const netWorthRiskMetrics = useMemo(() => {
+    // Invested value and external flows since the start: what the Home cards,
+    // the history chart and the risk metrics are all measured on.
+    const [now] = useState(() => new Date());
+    const { base, flows, xirr } = useMemo(() => {
+        const base = getPortfolioValueSeries(transactions, priceHistory);
+        const flows = getCashFlowsByDate(transactions);
+        return { base, flows, xirr: computeXIRR(base, flows) };
+    }, [transactions, priceHistory]);
+
+    const liquidity = useMemo(() => brokers.reduce((sum, b) => sum + (b.currentLiquidity || 0), 0), [brokers]);
+    const [historyWithCash, setHistoryWithCash] = useState(true);
+
+    // Same window for the chart and for the risk metrics under it (annualized
+    // return, volatility, Sharpe, max drawdown). Returns are measured without
+    // the cash overlay, as in Performance. Stats are null when there isn't
+    // enough history yet.
+    const { historySeries, historyTwr, netWorthRiskMetrics } = useMemo(() => {
         const from = riskRangeFrom(riskRange);
         const series = getPortfolioValueSeries(transactions, priceHistory, { from });
-        const cashFlows = getCashFlowsByDate(transactions);
-        return computeReturnStats(series, cashFlows, { riskFreePct: riskFreeRate, riskFreeSeries: ecbRates });
-    }, [transactions, priceHistory, riskRange, riskFreeRate, ecbRates]);
+        return {
+            historySeries: historyWithCash && liquidity !== 0
+                ? getNetWorthSeries(transactions, priceHistory, { from, liquidity })
+                : series,
+            historyTwr: computeTWR(series, flows),
+            netWorthRiskMetrics: computeReturnStats(series, flows, { riskFreePct: riskFreeRate, riskFreeSeries: ecbRates }),
+        };
+    }, [transactions, priceHistory, riskRange, riskFreeRate, ecbRates, flows, liquidity, historyWithCash]);
+
+    // Held or once held, but valued at the last transaction price for lack of history.
+    const missingHistoryCount = useMemo(() => new Set(
+        transactions.map(t => t.ticker.toUpperCase()).filter(t => !t.startsWith('_') && !priceHistory[t])
+    ).size, [transactions, priceHistory]);
 
     // 1. Total / All (including virtual cash assets from all portfolios)
-    const baseAssets = useMemo(
+    const { assets: baseAssets, summary } = useMemo(
         () => transactions === scopedTransactions
-            ? scopedAssets
-            : calculateAssets(transactions, assetSettings, marketData).assets,
-        [transactions, scopedTransactions, scopedAssets, assetSettings, marketData]
+            ? { assets: scopedAssets, summary: scopedSummary }
+            : calculateAssets(transactions, assetSettings, marketData),
+        [transactions, scopedTransactions, scopedAssets, scopedSummary, assetSettings, marketData]
     );
 
     const totalAssets = useMemo(() => {
@@ -1053,7 +1085,7 @@ const AllocationCharts: React.FC = () => {
     const isEmpty = totalAssets.every(a => a.currentValue === 0) && investedVsLiquidityData.length === 0;
     if (isEmpty && !isPortfolioFiltered) return null;
 
-    const countedValue = baseAssets.reduce((s, a) => s + a.currentValue, 0) + actualLiquidity;
+    const countedValue = baseAssets.reduce((s, a) => s + a.currentValue, 0) + liquidity;
     const unfilteredValue = scopedAssets.reduce((s, a) => s + a.currentValue, 0)
         + scopedBrokers.reduce((s, b) => s + (b.currentLiquidity || 0), 0);
 
@@ -1104,21 +1136,64 @@ const AllocationCharts: React.FC = () => {
             {/* Overview Tab */}
             {!isEmpty && shownTab === 'global' && (
                 <>
-                    {netWorthRiskMetrics && (
-                        <div style={{ marginBottom: '2rem' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem', marginBottom: '1rem' }}>
-                                <h3 className="section-title" style={{ fontSize: '1.2rem', color: 'var(--color-primary)', margin: 0, border: 'none', padding: 0 }}>
-                                    Risk Metrics
-                                </h3>
-                                <RiskRangeButtons value={riskRange} onChange={setRiskRange} />
+                    <div className="stats-home-cards">
+                        <WealthHero
+                            label={isPortfolioFiltered ? 'Selected portfolios' : 'Net worth'}
+                            transactions={transactions}
+                            priceHistory={priceHistory}
+                            summary={summary}
+                            liquidity={liquidity}
+                            xirr={xirr}
+                            now={now}
+                            cashSub={`${countedValue > 0 ? ((liquidity / countedValue) * 100).toFixed(0) : 0}% of the total`}
+                        />
+
+                        <section className="home-card">
+                            <div className="home-card-head stats-history-head">
+                                <h3>Value history</h3>
+                                <div className="home-actotals-tools">
+                                    {liquidity !== 0 && (
+                                        <label className="home-actotals-toggle" title="Anchored to today's broker cash; moves back in time with uninvested sale proceeds">
+                                            <input type="checkbox" checked={historyWithCash} onChange={e => setHistoryWithCash(e.target.checked)} />
+                                            Include cash
+                                        </label>
+                                    )}
+                                    <RiskRangeButtons value={riskRange} onChange={setRiskRange} />
+                                </div>
                             </div>
-                            <RiskMetricsRow
-                                stats={netWorthRiskMetrics}
-                                title={`${isPortfolioFiltered ? 'Selected portfolios' : 'Net Worth'} — ${RISK_RANGE_LABEL[riskRange]}`}
-                                riskFreePct={riskFreeRate}
-                            />
-                        </div>
-                    )}
+                            {historySeries.length > 1 ? (
+                                <>
+                                    <span className="home-muted">
+                                        {isPortfolioFiltered ? 'Selected portfolios' : 'Net worth'}, {RISK_RANGE_LABEL[riskRange]}
+                                        {Number.isFinite(historyTwr) && (
+                                            <span className={historyTwr >= 0 ? 'home-ptotals-up' : 'home-ptotals-down'}>
+                                                {' · '}{historyTwr >= 0 ? '+' : '−'}{Math.abs(historyTwr).toFixed(1)}% time-weighted
+                                            </span>
+                                        )}
+                                    </span>
+                                    <ValueHistoryChart name={isPortfolioFiltered ? 'Selected portfolios' : 'Net worth'} series={historySeries} height={320} />
+                                </>
+                            ) : (
+                                <div className="home-empty">Not enough price history in this range — update it from Performance.</div>
+                            )}
+                            {historySeries.length > 1 && missingHistoryCount > 0 && (
+                                <span className="home-footnote">
+                                    {missingHistoryCount} asset{missingHistoryCount > 1 ? 's have' : ' has'} no price history: valued at the last transaction price.
+                                </span>
+                            )}
+                            {netWorthRiskMetrics && (
+                                <RiskMetricsRow
+                                    stats={netWorthRiskMetrics}
+                                    title={`Risk — ${RISK_RANGE_LABEL[riskRange]}`}
+                                    riskFreePct={riskFreeRate}
+                                />
+                            )}
+                        </section>
+
+                        <PerformanceCard base={base} flows={flows} now={now} />
+                        <PortfolioTotalsCard scope={portfolioScope} />
+                        <AssetClassTotalsCard assets={baseAssets} liquidity={liquidity} />
+                    </div>
 
                     <MacroStats assets={baseAssets} brokers={brokers} scopeKey={scopeKey} />
                     <div style={{ margin: '3rem 0', borderTop: '1px solid var(--border-color)' }} />
