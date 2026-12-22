@@ -1,0 +1,476 @@
+/**
+ * The investment plan: one answer to "I have this cash to invest, where does
+ * every euro go". It decides nothing new about the single pieces — it chains
+ * the ones the app already has:
+ *
+ *  1. PROTECTION — the emergency fund (Security Buffer's L1) up to its target,
+ *     net of the fund cash already waiting on the accounts. While it is not
+ *     covered it takes everything, the PAC money included.
+ *  2. PAC        — the instalments due, once protection is covered.
+ *  3. SECURITY   — each dated capex up to what its saving plan asks for by now,
+ *     nearest date first; the ones past the cash horizon are bought as bonds,
+ *     in whole lots.
+ *  4. GROWTH     — the rest, over the growth groups, parent and children
+ *     brought toward the configured ratio on the value AFTER the purchase.
+ *
+ * A capex is part invested, part cash saved up in its YNAB category, and a
+ * bond lot is €1,000. The cash (with the quota it just got) is topped up to the
+ * next whole lot, to buy one more bond, only when it is worth it: little is
+ * missing to the lot, the capex is large enough, the lot does not overshoot
+ * what it misses, and the capex altogether do not take more than a share of
+ * the money. Otherwise what is below the lot stays cash in the category.
+ *
+ * Once bought, the category has less to save: each capex comes with the YNAB
+ * target to set after the purchase. That is YNAB's own cash goal only — the
+ * [PRB] line in the note keeps the whole target, invested part included.
+ *
+ * Buys only, never a sale. Pure: nothing is recorded here.
+ * See scripts/verify-investment-plan.ts.
+ */
+import type { Broker, PacExecution, PacPlan, Portfolio, VirtualBond, YnabGoal, YnabGoalAllocation } from '../types';
+import { getVirtualBondId, isVirtualBondTicker } from '../types';
+import { BOND_LOT_NOMINAL } from './amountTargets';
+import { brokerLiquidityStatus } from './brokerLiquidity';
+import type { CashPlan } from './cashPlan';
+import { configuredShares, mergedRatio } from './mergedGroup';
+import { splitGroupAmount } from './mergedPortfolioView';
+import { generateInstalments } from './pacSchedule';
+import { parsePrbLine } from './ynabGoalParser';
+import { goalRequirement, type SecurityBufferReport } from './securityBuffer';
+
+export interface InvestmentPlanRules {
+    /** Years over which a capex with no cycle is saved up: nothing is asked for before. */
+    savingYears: number;
+    /** A capex due within this many months stays cash: no bond. */
+    cashMonths: number;
+    /** Bond lot, €. */
+    lot: number;
+    /** Top the cash up to a whole lot only when at most this much is missing, €… */
+    boostMaxGap: number;
+    /** …for a capex whose target is at least this, €… */
+    boostMinTarget: number;
+    /** …and while the capex take at most this share (0..1) of the money left after protection and PAC. */
+    boostMaxShare: number;
+    /** PAC instalments due within this many days are reserved. */
+    pacDays: number;
+}
+
+export const DEFAULT_INVESTMENT_RULES: InvestmentPlanRules = {
+    savingYears: 5,
+    cashMonths: 12,
+    lot: BOND_LOT_NOMINAL,
+    boostMaxGap: 500,
+    boostMinTarget: 3000,
+    boostMaxShare: 0.5,
+    pacDays: 30,
+};
+
+export interface PlanAccount { brokerId: string; amount: number }
+
+export interface PlanPac {
+    planId: string;
+    name: string;
+    dueDate: string;
+    amount: number;
+    portfolioId: string;
+    brokerId: string;
+}
+
+export interface PlanCapex {
+    goalId: string;
+    name: string;
+    target: number;
+    date: string;
+    cycleYears?: number;
+    /** Set aside so far: invested + cash. */
+    funded: number;
+    /** Of `funded`, the cash not invested yet. */
+    cash: number;
+    /** Virtual bonds already planned for it and not bought. */
+    plannedBonds: number;
+    portfolioId?: string;
+    /** Its target is read off YNAB's own goal: lowering that would lower the capex itself. */
+    targetFromYnabGoal?: boolean;
+}
+
+export interface PlanGrowthGroup {
+    /** Parent first. */
+    members: { portfolio: Portfolio; value: number }[];
+    /** Children share the Security Buffer asks for, %. */
+    suggestedChildShare?: number | null;
+}
+
+export interface InvestmentPlanInput {
+    accounts: PlanAccount[];
+    protection: {
+        target: number;
+        portfolios: { id: string; value: number }[];
+        /** Fund cash already on the accounts, bound for those portfolios. */
+        cash: number;
+    };
+    pacs: PlanPac[];
+    capex: PlanCapex[];
+    growth: PlanGrowthGroup[];
+    /** Broker each portfolio trades through, when it has one. */
+    brokerOf?: (portfolioId: string) => string | undefined;
+    now: Date;
+    rules?: Partial<InvestmentPlanRules>;
+}
+
+export type PlanLevel = 'protection' | 'pac' | 'security' | 'growth';
+
+export interface PlanLine {
+    level: PlanLevel;
+    /** Absent = no portfolio to put it in: it stays cash for that purpose. */
+    portfolioId?: string;
+    label: string;
+    amount: number;
+    goalId?: string;
+    pacPlanId?: string;
+    dueDate?: string;
+    /** Accounts the money comes from. */
+    from: PlanAccount[];
+}
+
+/** Why the cash of a capex was not topped up to a whole lot. 'too-far' = too much missing to it. */
+export type NoBoostReason = 'too-far' | 'too-small' | 'over-target' | 'too-much-of-the-money' | 'no-money';
+
+/** What to set on the YNAB category once the plan is executed. */
+export interface YnabTargetAfter {
+    /** YNAB cash goal before and after: the capex target less what is invested. */
+    before: number;
+    target: number;
+    date: string;
+    /** Cash left in the category. */
+    balance: number;
+    /** target − balance, and the monthly amount that gets there by the date. */
+    toSave: number;
+    monthly: number;
+    /** Write the [PRB] line first, or the next sync takes the lower target as the whole one. */
+    noteFirst: boolean;
+}
+
+export interface CapexPlan {
+    goalId: string;
+    name: string;
+    date: string;
+    portfolioId?: string;
+    /** What it asks for by now, on top of what is set aside. */
+    quota: number;
+    /** New money it gets: quota (as far as the money goes) + boost. */
+    amount: number;
+    /** Of `amount`, what was added to reach a whole lot. */
+    boost: number;
+    noBoost?: NoBoostReason;
+    /** 'cash' = due too soon for a bond. */
+    form: 'bond' | 'cash';
+    /** € of nominal to buy, whole lots; paid by the new money and the cash it already had. */
+    bondAmount: number;
+    /** Of `bondAmount`, not covered by a virtual bond already planned: what to search for. */
+    toSearch: number;
+    /** Left in cash for it: below a lot, or due soon. */
+    keptCash: number;
+    ynab: YnabTargetAfter;
+}
+
+export interface PlanWire { from: string; to: string; amount: number }
+
+export type InvestmentPlanWarning =
+    | { kind: 'no-protection-target' }
+    | { kind: 'no-protection-portfolio' }
+    | { kind: 'fund-portfolios-differ'; portfolioIds: string[] }
+    | { kind: 'no-growth-portfolio'; amount: number }
+    | { kind: 'ratio-differs'; parentId: string; configured: number; suggested: number };
+
+export interface InvestmentPlan {
+    available: number;
+    lines: PlanLine[];
+    totals: Record<PlanLevel, number>;
+    /** Protection still missing after the plan. */
+    protectionGapLeft: number;
+    /** 'suspended' = its money goes to protection first; 'short' = not enough cash. */
+    pacs: (PlanPac & { status: 'kept' | 'suspended' | 'short' })[];
+    capex: CapexPlan[];
+    /** Between the account holding the money and the one the portfolio trades through. */
+    wires: PlanWire[];
+    /** Money no level takes. */
+    unassigned: number;
+    warnings: InvestmentPlanWarning[];
+}
+
+const round = (x: number) => Math.round(x * 100) / 100;
+const EPS = 0.005;
+
+export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan => {
+    const rules = { ...DEFAULT_INVESTMENT_RULES, ...input.rules };
+    const available = round(input.accounts.reduce((s, a) => s + Math.max(0, a.amount), 0));
+    const warnings: InvestmentPlanWarning[] = [];
+    const lines: Omit<PlanLine, 'from'>[] = [];
+    let left = available;
+    const spend = (line: Omit<PlanLine, 'from'>) => {
+        const amount = round(Math.min(left, line.amount));
+        if (amount <= EPS) return 0;
+        lines.push({ ...line, amount });
+        left = round(left - amount);
+        return amount;
+    };
+
+    // ── 1. Protection ──────────────────────────────────────────────────
+    const { protection } = input;
+    if (!(protection.target > 0)) warnings.push({ kind: 'no-protection-target' });
+    const held = protection.portfolios.reduce((s, p) => s + Math.max(0, p.value), 0) + Math.max(0, protection.cash);
+    let protectionGap = round(Math.max(0, protection.target - held));
+    const hadGap = protectionGap > EPS;
+    if (hadGap) {
+        const amount = Math.min(left, protectionGap);
+        if (protection.portfolios.length === 0) {
+            warnings.push({ kind: 'no-protection-portfolio' });
+            protectionGap = round(protectionGap - spend({ level: 'protection', label: 'Emergency fund', amount }));
+        } else {
+            // Equal targets, as Expense Planning shares the fund: whoever is lightest first.
+            const n = protection.portfolios.length;
+            const legs = splitGroupAmount({
+                memberIds: protection.portfolios.map(p => p.id),
+                members: protection.portfolios.map(p => ({ portfolioId: p.id, name: p.id, share: 1 / n })),
+                valueByMember: Object.fromEntries(protection.portfolios.map(p => [p.id, p.value])),
+            }, round(amount));
+            legs.forEach(l => { protectionGap = round(protectionGap - spend({ level: 'protection', label: 'Emergency fund', portfolioId: l.portfolioId, amount: l.amount })); });
+        }
+    }
+
+    // ── 2. PAC ─────────────────────────────────────────────────────────
+    const pacs = [...input.pacs].sort((a, b) => a.dueDate.localeCompare(b.dueDate)).map(p => {
+        if (protectionGap <= EPS && p.amount <= left + EPS) {
+            spend({ level: 'pac', label: p.name, portfolioId: p.portfolioId, pacPlanId: p.planId, dueDate: p.dueDate, amount: p.amount });
+            return { ...p, status: 'kept' as const };
+        }
+        return { ...p, status: hadGap ? 'suspended' as const : 'short' as const };
+    });
+
+    // ── 3. Security: quotas first, then the lots worth completing ──────
+    const base = left;
+    const open = input.capex.filter(c => c.target > 0 && c.date).map(c => {
+        const req = goalRequirement({ id: c.goalId, name: c.name, amount: c.target, targetDate: c.date, cycleYears: c.cycleYears ?? rules.savingYears, funded: c.funded }, input.now);
+        const form: CapexPlan['form'] = req.yearsLeft * 12 <= rules.cashMonths ? 'cash' : 'bond';
+        return { c, yearsLeft: req.yearsLeft, form, quota: round(Math.max(0, req.required - c.funded)), given: 0, boost: 0, noBoost: undefined as NoBoostReason | undefined };
+    }).sort((a, b) => a.yearsLeft - b.yearsLeft);
+    let capexLeft = base;
+    open.forEach(o => { o.given = round(Math.min(capexLeft, o.quota)); capexLeft = round(capexLeft - o.given); });
+    open.filter(o => o.form === 'bond').forEach(o => {
+        const partial = round((o.c.cash + o.given) % rules.lot);
+        if (partial <= EPS || rules.lot - partial <= EPS) return;
+        const boost = round(rules.lot - partial);
+        const taken = round(base - capexLeft);
+        o.noBoost = boost > rules.boostMaxGap + EPS ? 'too-far'
+            : o.c.target < rules.boostMinTarget ? 'too-small'
+            : o.c.funded + o.given + boost > o.c.target + EPS ? 'over-target'
+            : boost > capexLeft + EPS ? 'no-money'
+            : taken + boost > base * rules.boostMaxShare + EPS ? 'too-much-of-the-money'
+            : undefined;
+        if (o.noBoost) return;
+        o.boost = boost;
+        capexLeft = round(capexLeft - boost);
+    });
+    const capex: CapexPlan[] = open.map(o => {
+        const amount = round(o.given + o.boost);
+        spend({ level: 'security', label: o.c.name, portfolioId: o.form === 'bond' ? o.c.portfolioId : undefined, goalId: o.c.goalId, dueDate: o.c.date, amount });
+        const cash = round(Math.max(0, o.c.cash) + amount);
+        const bondAmount = o.form === 'bond' ? Math.floor((cash + EPS) / rules.lot) * rules.lot : 0;
+        const investedBefore = Math.max(0, o.c.funded - Math.max(0, o.c.cash));
+        const before = round(Math.max(0, o.c.target - investedBefore));
+        const target = round(Math.max(0, before - bondAmount));
+        const balance = round(cash - bondAmount);
+        const toSave = round(Math.max(0, target - balance));
+        const months = Math.max(1, Math.ceil(o.yearsLeft * 12 - 1e-6));
+        return {
+            ynab: { before, target, date: o.c.date, balance, toSave, monthly: round(toSave / months), noteFirst: !!o.c.targetFromYnabGoal },
+            goalId: o.c.goalId, name: o.c.name, date: o.c.date, portfolioId: o.c.portfolioId,
+            quota: o.quota, amount, boost: o.boost, ...(o.noBoost ? { noBoost: o.noBoost } : {}), form: o.form,
+            bondAmount, toSearch: round(Math.max(0, bondAmount - Math.max(0, o.c.plannedBonds))), keptCash: balance,
+        };
+    }).filter(c => c.amount > EPS || c.quota > EPS || c.bondAmount > 0 || !!c.noBoost);
+
+    // ── 4. Growth ──────────────────────────────────────────────────────
+    // The PAC kept above are bought too: they count in the values.
+    const pacInto = (id: string) => pacs.filter(p => p.status === 'kept' && p.portfolioId === id).reduce((s, p) => s + p.amount, 0);
+    const groups = input.growth.filter(g => g.members.length > 0).map(g => {
+        const members = g.members.map(m => ({ ...m, value: Math.max(0, m.value) + pacInto(m.portfolio.id) }));
+        return { ...g, members, value: members.reduce((s, m) => s + m.value, 0) };
+    });
+    const allGrowth = groups.reduce((s, g) => s + g.value, 0);
+    const rest = left;
+    if (groups.length === 0 && rest > EPS) warnings.push({ kind: 'no-growth-portfolio', amount: rest });
+    groups.forEach((g, i) => {
+        const shares = configuredShares(g.members.map(m => m.portfolio));
+        const ratio = mergedRatio(g.members.map(m => ({ portfolio: m.portfolio, totalValue: m.value, valueByTicker: {}, quantityByTicker: {} })), shares);
+        const parentId = g.members[0].portfolio.id;
+        if (ratio.ratioSource === 'config' && g.members.length > 1 && g.suggestedChildShare != null) {
+            const configured = round(100 * ratio.members.filter(m => m.portfolioId !== parentId).reduce((s, m) => s + m.share, 0));
+            if (Math.abs(configured - g.suggestedChildShare) >= 1) warnings.push({ kind: 'ratio-differs', parentId, configured, suggested: g.suggestedChildShare });
+        }
+        // Several groups: in proportion to what they hold; the last takes the rounding.
+        const amount = i === groups.length - 1 ? left : round(rest * (allGrowth > 0 ? g.value / allGrowth : 1 / groups.length));
+        splitGroupAmount({
+            memberIds: g.members.map(m => m.portfolio.id),
+            members: ratio.members,
+            valueByMember: Object.fromEntries(g.members.map(m => [m.portfolio.id, m.value])),
+        }, amount).forEach(l => spend({
+            level: 'growth', portfolioId: l.portfolioId, amount: l.amount,
+            label: g.members.find(m => m.portfolio.id === l.portfolioId)!.portfolio.name,
+        }));
+    });
+
+    // ── Where the money comes from, and the wires it takes ─────────────
+    const pots = new Map<string, number>();
+    input.accounts.forEach(a => { if (a.amount > EPS) pots.set(a.brokerId, round((pots.get(a.brokerId) ?? 0) + a.amount)); });
+    const brokerFor = (l: Omit<PlanLine, 'from'>) =>
+        l.pacPlanId ? input.pacs.find(p => p.planId === l.pacPlanId)?.brokerId
+            : l.portfolioId ? input.brokerOf?.(l.portfolioId) : undefined;
+    const need = lines.map(l => ({ line: l, to: brokerFor(l), left: l.amount, from: [] as PlanAccount[] }));
+    const draw = (n: typeof need[number], brokerId: string) => {
+        const used = round(Math.min(pots.get(brokerId) ?? 0, n.left));
+        if (used <= EPS) return;
+        pots.set(brokerId, round(pots.get(brokerId)! - used));
+        n.left = round(n.left - used);
+        n.from.push({ brokerId, amount: used });
+    };
+    // Each line first takes what its own broker holds, so only the rest is
+    // wired; then the lines tied to no broker leave nothing stranded.
+    need.forEach(n => { if (n.to) draw(n, n.to); });
+    const wires = new Map<string, PlanWire>();
+    need.forEach(n => [...pots.entries()].sort((a, b) => b[1] - a[1]).forEach(([id]) => {
+        const before = n.left;
+        draw(n, id);
+        const moved = round(before - n.left);
+        if (!n.to || n.to === id || moved <= EPS) return;
+        const key = `${id}>${n.to}`;
+        const w = wires.get(key) ?? { from: id, to: n.to, amount: 0 };
+        w.amount = round(w.amount + moved);
+        wires.set(key, w);
+    }));
+
+    const total = (level: PlanLevel) => round(lines.filter(l => l.level === level).reduce((s, l) => s + l.amount, 0));
+    return {
+        available,
+        lines: need.map(n => ({ ...n.line, from: n.from })),
+        totals: { protection: total('protection'), pac: total('pac'), security: total('security'), growth: total('growth') },
+        protectionGapLeft: Math.max(0, protectionGap),
+        pacs, capex, wires: [...wires.values()], unassigned: left, warnings,
+    };
+};
+
+// ── The input, from the app's data ──────────────────────────────────
+
+/**
+ * Cash each account can invest. With the cash plan: what is free once the
+ * accounts that are short are topped up, plus the cash of the "investments"
+ * categories; money bound for a capex or the fund is not free. Never more than
+ * the account has above its own minimum (and the cash allocated to portfolios,
+ * when that is reserved): an account outside the plan has only that rule.
+ */
+export const investableByAccount = (input: {
+    brokers: Broker[];
+    investedOf: (brokerId: string) => number;
+    cashPlan: CashPlan | null;
+    reserveAllocatedCash: boolean;
+}): PlanAccount[] => input.brokers.flatMap(b => {
+    const above = Math.max(0, brokerLiquidityStatus(b, input.investedOf(b.id), input.reserveAllocatedCash).deviation);
+    const planned = input.cashPlan?.accounts.some(a => a.brokerId === b.id)
+        ? input.cashPlan.moves
+            .filter(m => m.fromBrokerId === b.id && (m.kind === 'invest' || (m.kind === 'place' && (m.portfolioIds ?? []).length === 0)))
+            .reduce((s, m) => s + m.amount, 0)
+        : Infinity;
+    const amount = round(Math.min(above, planned));
+    return amount > EPS ? [{ brokerId: b.id, amount }] : [];
+});
+
+/** Emergency-fund cash the accounts really hold, on its way to the fund portfolios or kept there. */
+export const fundCashOf = (plan: CashPlan | null): number => round((plan?.accounts ?? []).reduce((s, a) => {
+    const emergency = a.layers.find(l => l.kind === 'emergency')?.covered ?? 0;
+    const transit = a.layers.find(l => l.kind === 'in-transit');
+    let reach = transit?.covered ?? 0;
+    let fund = 0;
+    transit?.items.forEach(i => {
+        const got = Math.min(reach, i.amount);
+        reach -= got;
+        if (i.reason === 'fund') fund += got;
+    });
+    return s + emergency + fund;
+}, 0));
+
+/** Instalments of the active plans overdue or due within `days`, not registered nor skipped. */
+export const pacsDue = (input: {
+    plans: PacPlan[];
+    executions: PacExecution[];
+    priceOf: (ticker: string) => number;
+    now: Date;
+    days: number;
+}): PlanPac[] => {
+    const through = new Date(input.now.getTime() + input.days * 86_400_000).toISOString().slice(0, 10);
+    return input.plans.filter(p => p.active !== false).flatMap(p => {
+        const amount = round(p.mode === 'quantity' ? (p.quantity ?? 0) * input.priceOf(p.ticker) : p.amount ?? 0);
+        if (amount <= EPS) return [];
+        return generateInstalments(p, through, 0)
+            .filter(d => !p.createdAt || d >= p.createdAt.slice(0, 10))
+            .filter(d => !input.executions.some(e => e.planId === p.id && e.dueDate === d && (e.skipped || e.transactionId)))
+            .map(dueDate => ({ planId: p.id, name: p.name || p.ticker, dueDate, amount, portfolioId: p.portfolioId, brokerId: p.brokerId }));
+    });
+};
+
+/** The plan's input from the Security Buffer report, the cash plan and the stored data. */
+export const investmentPlanInput = (input: {
+    report: SecurityBufferReport;
+    cashPlan: CashPlan | null;
+    /** Emergency fund portfolios set in Expense Planning, to compare with the roles. */
+    fundPortfolioIds: string[];
+    accounts: PlanAccount[];
+    portfolios: Portfolio[];
+    valueOf: (portfolioId: string) => number;
+    goals: YnabGoal[];
+    allocations: YnabGoalAllocation[];
+    virtualBonds: VirtualBond[];
+    pacPlans: PacPlan[];
+    pacExecutions: PacExecution[];
+    priceOf: (ticker: string) => number;
+    now: Date;
+    rules?: Partial<InvestmentPlanRules>;
+}): { input: InvestmentPlanInput; warnings: InvestmentPlanWarning[] } => {
+    const { report, portfolios, valueOf, allocations } = input;
+    const byId = new Map(portfolios.map(p => [p.id, p]));
+    const goalById = new Map(input.goals.map(g => [g.id, g]));
+    const roleIds = report.l1PortfolioIds;
+    const differ = [...new Set([...roleIds, ...input.fundPortfolioIds])].filter(id => roleIds.includes(id) !== input.fundPortfolioIds.includes(id));
+    const goalPortfolios = portfolios.filter(p => report.roleOf[p.id] === 'goal');
+
+    return {
+        warnings: differ.length > 0 && input.fundPortfolioIds.length > 0 ? [{ kind: 'fund-portfolios-differ', portfolioIds: differ }] : [],
+        input: {
+            accounts: input.accounts,
+            protection: { target: report.l1Target, portfolios: roleIds.map(id => ({ id, value: valueOf(id) })), cash: fundCashOf(input.cashPlan) },
+            pacs: pacsDue({ plans: input.pacPlans, executions: input.pacExecutions, priceOf: input.priceOf, now: input.now, days: input.rules?.pacDays ?? DEFAULT_INVESTMENT_RULES.pacDays }),
+            capex: report.goals.goals.map(r => {
+                const own = allocations.filter(a => a.ynabGoalId === r.id);
+                const planned = own.filter(a => a.ticker && isVirtualBondTicker(a.ticker)
+                    && input.virtualBonds.some(v => v.id === getVirtualBondId(a.ticker!) && !v.resolvedIsin));
+                // Where its bonds go: a GOAL portfolio it already uses, else the
+                // first with € targets (the only ones a bond can be planned in).
+                const used = goalPortfolios.filter(p => own.some(a => a.portfolioId === p.id));
+                const portfolio = used.find(p => p.targetMode === 'amount') ?? goalPortfolios.find(p => p.targetMode === 'amount') ?? used[0] ?? goalPortfolios[0];
+                return {
+                    goalId: r.id, name: r.name, target: r.amount, date: r.targetDate.slice(0, 10), cycleYears: r.cycleYears, funded: r.funded,
+                    cash: Math.max(0, goalById.get(r.id)?.cashCoverage || 0),
+                    plannedBonds: round(planned.reduce((s, a) => s + a.amount, 0)),
+                    portfolioId: portfolio?.id,
+                    targetFromYnabGoal: goalById.get(r.id)?.targetSource === 'ynab-goal' && !parsePrbLine(goalById.get(r.id)?.ynabNote),
+                };
+            }),
+            growth: report.groups.map(g => ({
+                members: [g.parentId, ...g.childIds].flatMap(id => byId.has(id) ? [{ portfolio: byId.get(id)!, value: valueOf(id) }] : []),
+                suggestedChildShare: g.childIds.length > 0 ? g.childShareTarget : null,
+            })),
+            brokerOf: id => byId.get(id)?.preferredBrokerId,
+            now: input.now,
+            rules: input.rules,
+        },
+    };
+};
