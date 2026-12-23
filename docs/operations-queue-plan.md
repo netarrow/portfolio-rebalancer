@@ -50,10 +50,12 @@ One answer for the cash to invest: protection → PAC → capex → growth.
 - Protection takes everything while it is below target, PAC money included
   (their to-dos then say they are suspended).
 - Each dated capex gets what its saving plan asks for by now (its cycle, or the
-  last 5 years before the date). Its YNAB cash is topped up to the next €1,000
-  lot when at most €500 is missing, the capex is at least €3,000, and the capex
-  take at most half of the money left after protection and PAC. Due within 12
-  months: cash, no bond.
+  last 5 years before the date). Its YNAB cash is then topped up to the next
+  multiple of €1,000, the bond lot. The date decides who goes first: the nearest
+  capex, whatever it misses to the lot once its saving years have started; a later one only when the nearer ones
+  have theirs and at most €500 is missing. The capex must be at least €3,000 and
+  the capex take at most half of the money left after protection and PAC. Due
+  within 12 months: cash, no bond.
 - Growth follows the parent/child ratio on the value after the purchase.
 - The new YNAB target (capex target − invested) is only suggested. The [PRB]
   line keeps the whole target, or the invested part would be counted twice.

@@ -13,12 +13,14 @@
  *  4. GROWTH     — the rest, over the growth groups, parent and children
  *     brought toward the configured ratio on the value AFTER the purchase.
  *
- * A capex is part invested, part cash saved up in its YNAB category, and a
- * bond lot is €1,000. The cash (with the quota it just got) is topped up to the
- * next whole lot, to buy one more bond, only when it is worth it: little is
- * missing to the lot, the capex is large enough, the lot does not overshoot
- * what it misses, and the capex altogether do not take more than a share of
- * the money. Otherwise what is below the lot stays cash in the category.
+ * A capex is part invested, part cash saved up in its YNAB category, and bonds
+ * come in lots of €1,000: the cash (with the quota it just got) aims at the next
+ * multiple of the lot. The date decides who is topped up, not who is closest to
+ * a lot: the nearest capex first, whatever it misses if its saving
+ * years have started; a later one only once the
+ * nearer ones have theirs, and when little is missing. Always for a capex large
+ * enough, never past its target, and while the capex altogether do not take more
+ * than a share of the money. What is below the lot stays cash in the category.
  *
  * Once bought, the category has less to save: each capex comes with the YNAB
  * target to set after the purchase. That is YNAB's own cash goal only — the
@@ -46,9 +48,9 @@ export interface InvestmentPlanRules {
     cashMonths: number;
     /** Bond lot, €. */
     lot: number;
-    /** Top the cash up to a whole lot only when at most this much is missing, €… */
+    /** Past the nearest capex (or before its saving years), top the cash up to a whole lot only when at most this much is missing, €. */
     boostMaxGap: number;
-    /** …for a capex whose target is at least this, €… */
+    /** Top up only a capex whose target is at least this, €… */
     boostMinTarget: number;
     /** …and while the capex take at most this share (0..1) of the money left after protection and PAC. */
     boostMaxShare: number;
@@ -152,7 +154,7 @@ export interface PlanLine {
 }
 
 /** Why the cash of a capex was not topped up to a whole lot. 'too-far' = too much missing to it. */
-export type NoBoostReason = 'too-far' | 'too-small' | 'over-target' | 'too-much-of-the-money' | 'no-money';
+export type NoBoostReason = 'nearer-first' | 'too-far' | 'too-small' | 'over-target' | 'too-much-of-the-money' | 'no-money';
 
 /** What to set on the YNAB category once the plan is executed. */
 export interface YnabTargetAfter {
@@ -278,7 +280,7 @@ export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan 
         return { ...p, status: hadGap ? 'suspended' as const : 'short' as const };
     });
 
-    // ── 3. Security: quotas first, then the lots worth completing ──────
+    // ── 3. Security ────────────────────────────────────────────────────
     const base = left;
     const open = input.capex.filter(c => c.target > 0 && c.date).map(c => {
         const req = goalRequirement({ id: c.goalId, name: c.name, amount: c.target, targetDate: c.date, cycleYears: c.cycleYears ?? rules.savingYears, funded: c.funded }, input.now);
@@ -286,19 +288,40 @@ export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan 
         return { c, yearsLeft: req.yearsLeft, form, quota: round(Math.max(0, req.required - c.funded)), given: 0, boost: 0, noBoost: undefined as NoBoostReason | undefined };
     }).sort((a, b) => a.yearsLeft - b.yearsLeft);
     let capexLeft = base;
-    open.forEach(o => { o.given = round(Math.min(capexLeft, Math.max(0, over.capex?.[o.c.goalId] ?? o.quota))); capexLeft = round(capexLeft - o.given); });
-    open.filter(o => o.form === 'bond' && over.capex?.[o.c.goalId] === undefined).forEach(o => {
-        const partial = round((o.c.cash + o.given) % rules.lot);
-        if (partial <= EPS || rules.lot - partial <= EPS) return;
-        const boost = round(rules.lot - partial);
-        const taken = round(base - capexLeft);
-        o.noBoost = boost > rules.boostMaxGap + EPS ? 'too-far'
-            : o.c.target < rules.boostMinTarget ? 'too-small'
-            : o.c.funded + o.given + boost > o.c.target + EPS ? 'over-target'
+    // One capex at a time, nearest first: its quota, then the lot worth
+    // completing. Nobody completes a lot while a nearer capex is short of its own.
+    let nearest = true;
+    let waiting = false;
+    open.forEach(o => {
+        const typed = over.capex?.[o.c.goalId];
+        o.given = round(Math.min(capexLeft, Math.max(0, typed ?? o.quota)));
+        capexLeft = round(capexLeft - o.given);
+        const missing = round(o.c.target - o.c.funded - o.given);
+        if (o.form !== 'bond' || typed !== undefined || missing <= EPS) return;
+        const cash = round(Math.max(0, o.c.cash) + o.given);
+        const partial = round(cash % rules.lot);
+        const whole = partial <= EPS || rules.lot - partial <= EPS;
+        const boost = whole ? rules.lot : round(rules.lot - partial);
+        // These never take a lot: they do not hold the later ones back.
+        if (o.c.target < rules.boostMinTarget || boost > missing + EPS) {
+            if (!whole) o.noBoost = o.c.target < rules.boostMinTarget ? 'too-small' : 'over-target';
+            return;
+        }
+        // Due in 2036, its saving has not even started: no rush, only a small top-up.
+        const first = nearest && o.yearsLeft <= (o.c.cycleYears ?? rules.savingYears) + EPS;
+        nearest = false;
+        // Whole lots already, one at least: nothing to complete.
+        if (whole && cash >= rules.lot - EPS) return;
+        const reason: NoBoostReason | undefined = waiting ? 'nearer-first'
+            : !first && boost > rules.boostMaxGap + EPS ? 'too-far'
             : boost > capexLeft + EPS ? 'no-money'
-            : taken + boost > base * rules.boostMaxShare + EPS ? 'too-much-of-the-money'
+            : base - capexLeft + boost > base * rules.boostMaxShare + EPS ? 'too-much-of-the-money'
             : undefined;
-        if (o.noBoost) return;
+        if (reason) {
+            waiting = true;
+            if (!whole) o.noBoost = reason;
+            return;
+        }
         o.boost = boost;
         capexLeft = round(capexLeft - boost);
     });

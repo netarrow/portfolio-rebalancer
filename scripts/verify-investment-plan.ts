@@ -83,12 +83,21 @@ const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, por
     // YNAB: 20,000 − 7,300 = 12,700 → 11,700 in 36 months.
     eq('top-up: YNAB target after', [p.capex[0].ynab.before, p.capex[0].ynab.target, p.capex[0].ynab.balance, p.capex[0].ynab.toSave, p.capex[0].ynab.monthly], [12700, 11700, 0, 11700, 325]);
     const why = (over: Partial<PlanCapex>, o: Partial<InvestmentPlanInput> = {}) => run('no top-up', base({ capex: [{ ...c, ...over }], ...o })).capex[0];
-    eq('no top-up: too far from the lot', why({ cash: 200 }).noBoost, 'too-far');
+    eq('the nearest is topped up however much it misses', [why({ cash: 200 }).boost, why({ cash: 0 }).boost], [800, 1000]);
+    eq('always to a multiple of the lot', [why({ cash: 2300 }).boost, why({ cash: 2300 }).bondAmount, why({ cash: 2000 }).boost], [700, 3000, 0]);
+    const roof = { ...c, goalId: 'roof', name: 'Roof', date: '2036-01-01', cash: 900 };
+    const two = (near: Partial<PlanCapex>, later: Partial<PlanCapex> = {}, o: Partial<InvestmentPlanInput> = {}) =>
+        run('two capex', base({ capex: [{ ...roof, ...later }, { ...c, ...near }], ...o })).capex.map(x => [x.goalId, x.boost, x.noBoost ?? '']);
+    eq('nearest first, with less cash', two({ cash: 200 }, {}, { accounts: [{ brokerId: 'A', amount: 1700 }] }), [['car', 800, ''], ['roof', 0, 'too-much-of-the-money']]);
+    eq('the later one never passes in front', two({ cash: 200 }, {}, { accounts: [{ brokerId: 'A', amount: 1000 }] }), [['car', 0, 'too-much-of-the-money'], ['roof', 0, 'nearer-first']]);
+    eq('money for both: the later one follows', two({ cash: 200 }), [['car', 800, ''], ['roof', 100, '']]);
+    eq('the later one, far from its lot, waits', two({ cash: 200 }, { cash: 200 }), [['car', 800, ''], ['roof', 0, 'too-far']]);
+    eq('a small capex does not hold the others back', two({ cash: 200, target: 2500, funded: 1000 }), [['car', 0, 'too-small'], ['roof', 100, '']]);
     eq('no top-up: capex too small', why({ target: 2500, funded: 1000 }).noBoost, 'too-small');
     eq('no top-up: it would pass the target', why({ target: 8100, funded: 8000 }).noBoost, 'over-target');
     eq('no top-up: too much of the money', why({}, { accounts: [{ brokerId: 'A', amount: 500 }] }).noBoost, 'too-much-of-the-money');
     eq('no top-up: not enough money', why({}, { accounts: [{ brokerId: 'A', amount: 100 }] }).noBoost, 'no-money');
-    const idle = why({ cash: 1300 });
+    const idle = why({ cash: 1300 }, { accounts: [{ brokerId: 'A', amount: 500 }] });
     eq('cash beyond a lot is bought with no new money', [idle.amount, idle.bondAmount, idle.keptCash], [0, 1000, 300]);
     eq('its YNAB target drops by the lot, the balance stays', [idle.ynab.before - idle.ynab.target, idle.ynab.balance], [1000, 300]);
     const planned = why({ plannedBonds: 1000 });
@@ -97,6 +106,7 @@ const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, por
     eq('due soon: cash, no bond', [soon.form, soon.bondAmount, soon.amount, soon.keptCash], ['cash', 0, 1000, 1700]);
     const far = run('far', base({ capex: [capex({ date: '2034-01-01' })] }));
     eq('far with no cycle: nothing asked yet', far.totals.security, 0);
+    eq('nearest but years away: only a small top-up', [why({ date: '2036-01-01', cash: 200 }).noBoost, why({ date: '2036-01-01', cash: 700 }).boost], ['too-far', 300]);
 }
 
 // ── Accounts and wires ─────────────────────────────────────────────────

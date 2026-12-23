@@ -45,6 +45,7 @@ const num = (raw: string | undefined): number | undefined => {
 };
 
 const NO_BOOST: Record<NoBoostReason, string> = {
+    'nearer-first': 'a capex due earlier comes first',
     'too-far': 'too much missing to a €1,000 lot',
     'too-small': 'too small a capex to top up to a lot',
     'over-target': 'a whole lot would pass its target',
@@ -207,7 +208,7 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
                                         <input inputMode="decimal" aria-label={`Amount for ${c.name}`} value={capexText[c.goalId] ?? String(Math.round(c.amount))} onChange={e => setCapexText(prev => ({ ...prev, [c.goalId]: e.target.value }))} />
                                     </label>
                                     <p className="ipm-sub">
-                                        {c.boost > 0 && `${eur(c.boost)} added to complete a €1,000 lot. `}
+                                        {c.boost > 0 && `${eur(c.boost)} added to reach a multiple of €1,000. `}
                                         {c.quota - c.amount > 0.5 && `It would need ${eur(c.quota)} by now. `}
                                         {c.form === 'cash' ? 'Due soon: it stays in cash.'
                                             : c.bondAmount > 0 ? `${eur(c.bondAmount)} of bonds, new money and YNAB cash together${c.keptCash > 0 ? `; ${eur(c.keptCash)} stays in cash` : ''}.`
