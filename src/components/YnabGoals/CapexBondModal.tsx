@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import Swal from 'sweetalert2';
 import { usePortfolio } from '../../context/PortfolioContext';
-import { fetchBondProposals } from '../../services/bondProposals';
 import { BOND_LOT_NOMINAL } from '../../utils/amountTargets';
-import { monthsUntil } from '../../utils/ynabCoverage';
-import { rankCapexBonds } from '../../utils/bondRanking';
-import type { BondProposal, BondUniverse, YnabGoal } from '../../types';
+import { defaultBondSearch, virtualBondWindow } from '../../utils/bondSearch';
+import BondSearchPanel from '../bonds/BondSearchPanel';
+import { useBondSearch } from '../bonds/useBondSearch';
+import type { YnabGoal } from '../../types';
 import type { GoalLadder } from '../../utils/maturityLadder';
 
 interface Props {
@@ -41,12 +41,8 @@ const CapexBondModal: React.FC<Props> = ({ goal, gap, ladder, plannedIncluded, c
     const plannedTotal = planned.reduce((s, x) => s + x.a.amount, 0);
     // The ladder already counts planned bonds as planned, not missing.
     const toPlan = ladder || plannedIncluded ? Math.max(0, gap) : Math.max(0, gap - plannedTotal);
-    const [universe, setUniverse] = useState<BondUniverse>('IT');
-    const [minMonths, setMinMonths] = useState(1);
-    const [maxMonths, setMaxMonths] = useState(6);
-    // Proposals of the last search answered, keyed by its parameters: a search
-    // still running shows as loading until its key matches.
-    const [found, setFound] = useState<{ key: string; list: BondProposal[] }>({ key: '', list: [] });
+    const date = goal.targetDate;
+    const state = useBondSearch(defaultBondSearch(date ?? new Date().toISOString()));
     // null = not picked yet: the best fit is preselected.
     const [pickedIsin, setPickedIsin] = useState<string | null>(null);
     const [amount, setAmount] = useState(String(Math.round(toPlan)));
@@ -57,24 +53,10 @@ const CapexBondModal: React.FC<Props> = ({ goal, gap, ladder, plannedIncluded, c
     const usual = ynabGoalAllocations.find(a => a.ynabGoalId === goal.id && amountPortfolios.some(p => p.id === a.portfolioId))?.portfolioId;
     const [portfolioId, setPortfolioId] = useState(usual ?? amountPortfolios[0]?.id ?? '');
 
-    const date = goal.targetDate;
-    const searchKey = `${date}|${universe}|${minMonths}|${maxMonths}`;
-    useEffect(() => {
-        if (!date) return;
-        let cancelled = false;
-        fetchBondProposals({ targetDate: date.slice(0, 10), universe, minMonthsBefore: minMonths, maxMonthsBefore: maxMonths })
-            .then(list => { if (!cancelled) setFound({ key: searchKey, list }); });
-        return () => { cancelled = true; };
-    }, [date, universe, minMonths, maxMonths, searchKey]);
-    const loading = found.key !== searchKey;
-    const proposals = loading ? [] : found.list;
-
-    // Nearest to the capex date first: the latest maturity still before it.
-    // Below par, low coupon, redeemed at 100 first; zero-coupon and
-    // inflation-linked last.
-    const ranked = useMemo(() => rankCapexBonds(proposals), [proposals]);
-    const selectedIsin = pickedIsin ?? (ranked[0]?.fit === 0 ? ranked[0].bond.isin : '');
-    const selected = ranked.find(r => r.bond.isin === selectedIsin)?.bond;
+    // Never one maturing after the capex unless it is picked by hand.
+    const best = state.best?.fit === 0 && date && state.best.bond.maturityDate.slice(0, 10) <= date.slice(0, 10) ? state.best.bond.isin : '';
+    const selectedIsin = pickedIsin ?? best;
+    const selected = date ? state.results.find(r => r.bond.isin === selectedIsin)?.bond : undefined;
     const amountNum = Math.max(0, Number(amount) || 0);
     const nominal = Math.ceil(amountNum / BOND_LOT_NOMINAL) * BOND_LOT_NOMINAL;
 
@@ -84,10 +66,7 @@ const CapexBondModal: React.FC<Props> = ({ goal, gap, ladder, plannedIncluded, c
         addVirtualBond({
             id,
             label: selected ? `${goal.name} · ${selected.name}` : `${goal.name} bond`,
-            targetMaturityDate: (selected?.maturityDate ?? date).slice(0, 10),
-            universe,
-            minMonthsBefore: minMonths,
-            maxMonthsBefore: maxMonths,
+            ...virtualBondWindow(state.search, date, selected),
             createdAt: new Date().toISOString(),
         });
         const res = addAllocation({ portfolioId, ynabGoalId: goal.id, amount: amountNum, ticker: `_VBOND_${id}` });
@@ -140,50 +119,8 @@ const CapexBondModal: React.FC<Props> = ({ goal, gap, ladder, plannedIncluded, c
                             </div>
                         )}
 
-                        <div className="cbm-filters">
-                            <label>Market
-                                <select className="form-select" value={universe} onChange={e => setUniverse(e.target.value as BondUniverse)}>
-                                    <option value="IT">Italy</option>
-                                    <option value="EU">Europe</option>
-                                </select>
-                            </label>
-                            <label>Maturing between
-                                <span className="cbm-range">
-                                    <input type="number" className="form-input" min={0} max={36} value={maxMonths} onChange={e => setMaxMonths(Math.max(minMonths, Number(e.target.value) || 0))} />
-                                    and
-                                    <input type="number" className="form-input" min={0} max={36} value={minMonths} onChange={e => setMinMonths(Math.min(maxMonths, Number(e.target.value) || 0))} />
-                                    months before
-                                </span>
-                            </label>
-                        </div>
-
-                        <p className="cbm-hint">★ first: bonds below par that redeem at 100, lowest coupon first (most of the return comes from the pull to 100). Zero-coupon, inflation-linked and non-EUR bonds go last.</p>
-                        <div className="cbm-list">
-                            {loading ? (
-                                <p className="cbm-muted">Looking for bonds…</p>
-                            ) : ranked.length === 0 ? (
-                                <p className="cbm-muted">No bond found in that window. Widen it, or plan a generic bond for the date.</p>
-                            ) : (
-                                <table>
-                                    <thead><tr><th /><th>Bond</th><th>Maturity</th><th className="num">Price</th><th className="num">Coupon</th><th className="num">Yield</th></tr></thead>
-                                    <tbody>
-                                        {ranked.map(({ bond: p, fit, tags }) => (
-                                            <tr key={p.isin} className={`${p.isin === selectedIsin ? 'sel' : ''} fit-${fit}`} onClick={() => setPickedIsin(p.isin === selectedIsin ? '' : p.isin)}>
-                                                <td><input type="radio" readOnly checked={p.isin === selectedIsin} aria-label={`Pick ${p.name}`} /></td>
-                                                <td>
-                                                    <div>{fit === 0 && <span className="cbm-star" title="Below par, redeemed at 100, coupon: preferred">★ </span>}{p.name}</div>
-                                                    <small>{p.isin}{tags.length > 0 && <> · {tags.join(' · ')}</>}</small>
-                                                </td>
-                                                <td>{p.maturityDate.slice(0, 10)}<small> · {monthsUntil(p.maturityDate, date)}m before</small></td>
-                                                <td className="num">{p.price != null ? p.price.toFixed(2) : '—'}</td>
-                                                <td className="num">{p.zeroCoupon ? 'ZC' : p.coupon != null ? `${p.coupon.toFixed(2)}%` : '—'}</td>
-                                                <td className="num">{p.yield != null ? `${p.yield.toFixed(2)}%` : '—'}</td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            )}
-                        </div>
+                        <BondSearchPanel state={state} selectedIsin={selectedIsin} onSelect={b => setPickedIsin(b.isin === selectedIsin ? '' : b.isin)} otherwise="plan a generic bond for the date" />
+                        {selected && selected.maturityDate.slice(0, 10) > date.slice(0, 10) && <p className="bpk-warn">⚠ It matures after the capex: you would have to sell it before.</p>}
 
                         <div className="cbm-plan">
                             <label>Amount
@@ -219,24 +156,11 @@ const CapexBondModal: React.FC<Props> = ({ goal, gap, ladder, plannedIncluded, c
                     .cbm-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.5rem; }
                     .cbm-facts div { background: var(--bg-input); border-radius: var(--radius-md); padding: 0.5rem 0.75rem; display: flex; flex-direction: column; }
                     .cbm-facts span { font-size: 0.75rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.03em; }
-                    .cbm-filters, .cbm-plan { display: flex; gap: 1rem; flex-wrap: wrap; }
-                    .cbm-filters label, .cbm-plan label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; color: var(--text-secondary); }
-                    .cbm-range { display: flex; align-items: center; gap: 0.4rem; color: var(--text-secondary); }
-                    .cbm-range input { width: 4.5rem; }
-                    .cbm-list { border: 1px solid var(--border-color); border-radius: var(--radius-md); max-height: 260px; overflow-y: auto; }
-                    .cbm-list table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-                    .cbm-list th { position: sticky; top: 0; background: var(--bg-card); text-align: left; padding: 0.4rem 0.6rem; font-size: 0.75rem; color: var(--text-secondary); }
-                    .cbm-list td { padding: 0.4rem 0.6rem; border-top: 1px solid var(--border-color); vertical-align: top; }
-                    .cbm-list td small { color: var(--text-secondary); }
-                    .cbm-list tr { cursor: pointer; }
-                    .cbm-list tr.sel td { background: color-mix(in srgb, var(--color-primary) 18%, transparent); }
-                    .cbm-list .num { text-align: right; }
+                    .cbm-plan { display: flex; gap: 1rem; flex-wrap: wrap; }
+                    .cbm-plan label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; color: var(--text-secondary); }
                     .cbm-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
-                    .cbm-star { color: #f59e0b; }
                     .cbm-ladder { margin: 0; padding-left: 1rem; font-size: 0.82rem; display: flex; flex-direction: column; gap: 0.15rem; }
                     .cbm-ladder .ok { color: #10b981; } .cbm-ladder .warn { color: #f59e0b; } .cbm-ladder .plan { color: #8b5cf6; } .cbm-ladder .bad { color: #ef4444; }
-                    .cbm-list tr.fit-2 td { opacity: 0.6; }
-                    .cbm-hint { font-size: 0.8rem; color: var(--text-secondary); margin: 0; }
                 `}</style>
             </div>
         </div>

@@ -1,4 +1,4 @@
-import type { BondProposal } from '../types';
+import type { BondProposal, VirtualBond } from '../types';
 import { rankCapexBonds, type RankedBond } from './bondRanking';
 
 /** Filters of the bond search, applied to what the monitors return. */
@@ -57,4 +57,27 @@ export const filterBonds = (bonds: BondProposal[], s: BondSearch): RankedBond[] 
         case 'price': return list.sort((a, b) => (a.bond.price || 1e9) - (b.bond.price || 1e9));
         default: return list;
     }
+};
+
+/** The search a virtual bond was planned with. */
+export const searchOfVirtualBond = (vb: Pick<VirtualBond, 'targetMaturityDate' | 'universe' | 'minMonthsBefore' | 'maxMonthsBefore'>): BondSearch => ({
+    ...defaultBondSearch(vb.targetMaturityDate), market: vb.universe,
+    from: shiftMonths(vb.targetMaturityDate, -vb.maxMonthsBefore), to: shiftMonths(vb.targetMaturityDate, -vb.minMonthsBefore),
+});
+
+/**
+ * The search as a virtual bond keeps it, so that "Concretize" opens on it: with
+ * a bond already picked, on its maturity (that bond included); else on the
+ * capex date, with the months before it that cover the window.
+ */
+export const virtualBondWindow = (search: BondSearch, capexDate: string, picked?: BondProposal): Pick<VirtualBond, 'targetMaturityDate' | 'universe' | 'minMonthsBefore' | 'maxMonthsBefore'> => {
+    if (picked) return { targetMaturityDate: picked.maturityDate.slice(0, 10), universe: picked.universe, minMonthsBefore: 0, maxMonthsBefore: 6 };
+    const date = capexDate.slice(0, 10);
+    // Dates left half typed: the usual window.
+    const s = bondSearchWindow(search) ? search : { ...defaultBondSearch(date), market: search.market };
+    let min = 0;
+    while (min < 600 && shiftMonths(date, -(min + 1)) >= s.to) min++;
+    let max = min;
+    while (max < 600 && shiftMonths(date, -max) > s.from) max++;
+    return { targetMaturityDate: date, universe: s.market === 'EU' ? 'EU' : 'IT', minMonthsBefore: min, maxMonthsBefore: max };
 };

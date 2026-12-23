@@ -61,6 +61,7 @@ One answer for the cash to invest: protection → capex → growth.
 - The best Italian bond maturing 1–6 months before the capex is proposed. `BondPickerModal`
   changes it: market (Italy, Europe, both), maturity dates, type, country, minimum
   yield, or a bond typed by hand, with its portfolio, broker and price source.
+  Search and fields (`components/bonds/`) are the same in Concretize and "Find a bond".
 - Growth follows the parent/child ratio on the value after the purchase.
 - The new YNAB target (capex target − invested) is only suggested. The [PRB]
   line keeps the whole target, or the invested part would be counted twice.

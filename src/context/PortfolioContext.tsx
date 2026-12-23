@@ -289,7 +289,7 @@ interface PortfolioContextType {
     updateVirtualBond: (bond: VirtualBond) => void;
     deleteVirtualBond: (id: string) => void;
     parkVirtualBond: (id: string, amount: number, brokerId?: string, portfolioId?: string) => void;
-    concretizeVirtualBond: (id: string, fill: { isin: string; quantity: number; price: number; brokerId?: string; portfolioId?: string; source?: 'ETF' | 'MOT'; label?: string; maturityDate?: string }) => void;
+    concretizeVirtualBond: (id: string, fill: { isin: string; quantity: number; price: number; brokerId?: string; portfolioId?: string; source?: PriceSource; label?: string; maturityDate?: string }) => void;
     /** Store bonds' maturity dates (ticker → 'YYYY-MM-DD'), creating the asset row when missing. */
     setAssetMaturities: (dates: Record<string, string>) => void;
     // PAC (piano di accumulo) auto-tracking
@@ -4125,14 +4125,14 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const concretizeVirtualBond = (id: string, fill: {
         isin: string; quantity: number; price: number;
         brokerId?: string; portfolioId?: string;
-        source?: 'ETF' | 'MOT'; label?: string; maturityDate?: string;
+        source?: PriceSource; label?: string; maturityDate?: string;
     }) => {
         const vbTicker = getVirtualBondTicker(id);
         const vb = virtualBonds.find(b => b.id === id);
         if (!vb) return;
 
         const monthsToMaturity = Math.max(0,
-            (new Date(vb.targetMaturityDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24 * 30)
+            (new Date(fill.maturityDate ?? vb.targetMaturityDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24 * 30)
         );
         const subClass: AssetSubClass = monthsToMaturity <= 24 ? 'Short' : monthsToMaturity <= 84 ? 'Medium' : 'Long';
 

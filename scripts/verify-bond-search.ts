@@ -1,6 +1,6 @@
 // Known-answer checks for the bond form's search: maturity window, filters, order.
 // Run with: npx esbuild scripts/verify-bond-search.ts --bundle --platform=node --packages=external --format=esm --outfile=node_modules/.verify-bond-search.mjs && node node_modules/.verify-bond-search.mjs
-import { bondSearchWindow, defaultBondSearch, filterBonds, shiftMonths, type BondSearch } from '../src/utils/bondSearch';
+import { bondSearchWindow, defaultBondSearch, filterBonds, searchOfVirtualBond, shiftMonths, virtualBondWindow, type BondSearch } from '../src/utils/bondSearch';
 import { filterByMaturityWindow } from '../server/bondMonitor.js';
 import type { BondProposal } from '../src/types';
 
@@ -39,4 +39,12 @@ eq('least yield: unknown yields left out', isins({ minYield: 2.6 }), ['FR1', 'IT
 eq('sort: yield', isins({ sort: 'yield' }), ['IT2', 'IT5', 'FR1', 'IT1', 'IT6']);
 eq('sort: maturity', isins({ sort: 'maturity' })[0], 'IT1');
 eq('sort: price', isins({ sort: 'price' })[0], 'IT5');
+// A virtual bond keeps the search it was planned with
+const back = (over: Partial<BondSearch>, date = '2029-06-30') => { const r = searchOfVirtualBond(virtualBondWindow({ ...s, ...over }, date)); return [r.market, r.from, r.to]; };
+eq('virtual bond: same window back', back({}), ['IT', s.from, s.to]);
+eq('virtual bond: odd dates covered by whole months', back({ market: 'EU', from: '2028-01-10', to: '2029-04-10' }), ['EU', '2027-12-30', '2029-04-30']);
+eq('virtual bond: never past the capex date', back({ to: '2029-12-31' })[2], '2029-06-30');
+eq('virtual bond: dates left empty, the usual window', back({ from: '', to: '' }), ['IT', s.from, s.to]);
+const picked = virtualBondWindow(s, '2029-06-30', all[6]);
+eq('virtual bond: a picked one is found again', filterBonds(all, searchOfVirtualBond(picked)).map(r => r.bond.isin).includes('FR1'), true);
 console.log(`\n${checks} checks passed`);
