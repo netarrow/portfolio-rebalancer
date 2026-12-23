@@ -17,3 +17,18 @@
 .ipm-ynab { font-size: 0.8rem; line-height: 1.45; padding: 0.4rem 0.6rem; background: var(--bg-secondary); border-radius: var(--radius-sm); }
 .ipm-level > .btn { align-self: flex-start; }
 .ipm-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.ipm-actions { flex-wrap: wrap; }
+.bpk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.6rem; }
+.bpk-grid label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.78rem; color: var(--text-secondary); min-width: 0; }
+.ipm .bpk-grid input:not([type='checkbox']), .ipm .bpk-grid select { width: 100%; box-sizing: border-box; text-align: left; }
+.bpk-list { min-height: 7rem; max-height: 260px; overflow: auto; flex-shrink: 0; border: 1px solid color-mix(in srgb, var(--text-secondary) 45%, transparent); border-radius: var(--radius-md); }
+.bpk-list > p { padding: 0.75rem; }
+.bpk-list table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+.bpk-list th { position: sticky; top: 0; background: var(--bg-card); padding: 0.4rem 0.6rem; font-size: 0.75rem; color: var(--text-secondary); text-align: right; }
+.bpk-list td { padding: 0.4rem 0.6rem; vertical-align: top; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bpk-list th:first-child, .bpk-list td:first-child { text-align: left; white-space: normal; }
+.bpk-list td small { display: block; color: var(--text-secondary); }
+.bpk-list tbody tr { cursor: pointer; border-top: 1px solid var(--bg-secondary); }
+.bpk-list tr.sel td { background: color-mix(in srgb, var(--color-primary) 22%, transparent); }
+.bpk-pick { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+@media (max-width: 600px) { .bpk-list table { font-size: 0.74rem; } .bpk-list th, .bpk-list td { padding: 0.35rem 0.3rem; letter-spacing: -0.02em; } }

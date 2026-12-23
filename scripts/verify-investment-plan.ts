@@ -189,6 +189,8 @@ const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, por
     const c = capex({ target: 20000, date: '2029-01-01', funded: 8000, cash: 700, cashAt: 'BANK' });
     const p = run('cash elsewhere', base({ capex: [c], brokerOf: id => id === 'goals' ? 'B' : 'A' }));
     eq('cash elsewhere: both parts wired to the bond broker', [p.capex[0].brokerId, p.wires], ['B', [{ from: 'A', to: 'B', amount: 300 }, { from: 'BANK', to: 'B', amount: 700 }]]);
+    const chosen = run('chosen broker', base({ capex: [{ ...c, brokerId: 'C' }], brokerOf: id => id === 'goals' ? 'B' : 'A' }));
+    eq('chosen broker: the bond is bought and wired there', [chosen.capex[0].brokerId, chosen.wires], ['C', [{ from: 'A', to: 'C', amount: 300 }, { from: 'BANK', to: 'C', amount: 700 }]]);
     const untied = run('no broker', base({ accounts: [{ brokerId: 'A', amount: 3000 }, { brokerId: 'B', amount: 1000 }], growth: [{ members: [{ portfolio: parent, value: 1 }] }] }));
     eq('no broker: bought where most of the money is', [untied.lines[0].brokerId, untied.wires], ['A', [{ from: 'B', to: 'A', amount: 1000 }]]);
 }

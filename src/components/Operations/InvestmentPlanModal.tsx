@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
-import type { Transaction } from '../../types';
+import type { PriceSource, Transaction } from '../../types';
 import { fetchBondProposals } from '../../services/bondProposals';
-import { rankCapexBonds, type RankedBond } from '../../utils/bondRanking';
+import { bondSearchWindow, defaultBondSearch, filterBonds } from '../../utils/bondSearch';
 import { buildCashInvestOrders } from '../../utils/operationsQueue';
 import {
     buildInvestmentPlan, type CapexPlan, type InvestmentPlanOverrides, type InvestmentPlanWarning, type NoBoostReason, type PlanWire,
 } from '../../utils/investmentPlan';
+import BondPickerModal, { type BondChoice } from './BondPickerModal';
 import type { InvestmentPlanData } from './useInvestmentPlan';
 import './InvestmentPlan.css';
 
@@ -20,6 +21,7 @@ export interface PlannedBondBuy {
     isin: string;
     label: string;
     maturityDate: string;
+    source: PriceSource;
 }
 
 export interface InvestmentPlanResult {
@@ -53,10 +55,6 @@ const NO_BOOST: Record<NoBoostReason, string> = {
     'no-money': 'no money left to complete a lot',
 };
 
-// Bonds maturing 1 to 6 months before the capex, as "Find a bond" proposes.
-const MIN_MONTHS = 1;
-const MAX_MONTHS = 6;
-
 /**
  * One plan for the cash to invest: protection, capex, growth. Every
  * figure can be corrected and the rest adapts; the orders are reviewed next,
@@ -67,8 +65,10 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
     const [total, setTotal] = useState<string>();
     const [protection, setProtection] = useState<string>();
     const [capexText, setCapexText] = useState<Record<string, string>>({});
-    const [bondPick, setBondPick] = useState<Record<string, string>>({});
-    const [found, setFound] = useState<Record<string, RankedBond[]>>({});
+    const [bondPick, setBondPick] = useState<Record<string, BondChoice | null>>({});
+    const [proposed, setProposed] = useState<Record<string, BondChoice | null>>({});
+    /** Capex whose bond form is open. */
+    const [picking, setPicking] = useState<string | null>(null);
     const [wiresOn, setWiresOn] = useState(true);
     const [copied, setCopied] = useState(false);
 
@@ -77,8 +77,13 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
             total: num(total), protection: num(protection),
             capex: Object.fromEntries(Object.entries(capexText).flatMap(([id, t]) => num(t) === undefined ? [] : [[id, num(t)!]])),
         };
-        return buildInvestmentPlan({ ...data.input, overrides });
-    }, [data.input, total, protection, capexText]);
+        // A bond sent to another portfolio or broker changes the transfers too.
+        const capex = data.input.capex.map(c => {
+            const pick = bondPick[c.goalId];
+            return { ...c, ...(pick?.portfolioId ? { portfolioId: pick.portfolioId } : {}), ...(pick?.brokerId ? { brokerId: pick.brokerId } : {}) };
+        });
+        return buildInvestmentPlan({ ...data.input, capex, overrides });
+    }, [data.input, total, protection, capexText, bondPick]);
 
     const nameOf = (id?: string) => portfolios.find(p => p.id === id)?.name ?? 'no portfolio';
     const brokerName = (id?: string) => brokers.find(b => b.id === id)?.name ?? 'no broker';
@@ -89,16 +94,24 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
         let cancelled = false;
         searchKey.split(',').filter(Boolean).forEach(k => {
             const [goalId, date] = k.split('|');
-            void fetchBondProposals({ targetDate: date, universe: 'IT', minMonthsBefore: MIN_MONTHS, maxMonthsBefore: MAX_MONTHS })
-                .then(list => { if (!cancelled) setFound(prev => ({ ...prev, [goalId]: rankCapexBonds(list).filter(r => (r.bond.price ?? 0) > 0) })); });
+            const search = defaultBondSearch(date);
+            void fetchBondProposals({ ...bondSearchWindow(search)!, universe: 'IT' })
+                .then(list => {
+                    if (cancelled) return;
+                    // Only a bond that pays back 100 in euro is proposed unasked.
+                    const best = filterBonds(list, search)[0];
+                    setProposed(prev => ({
+                        ...prev, [goalId]: best && best.fit !== 2 ? {
+                            isin: best.bond.isin.toUpperCase(), name: best.bond.name, maturityDate: best.bond.maturityDate.slice(0, 10),
+                            price: best.bond.price!, yield: best.bond.yield, source: 'MOT',
+                        } : null,
+                    }));
+                });
         });
         return () => { cancelled = true; };
     }, [searchKey]);
-    // The best fit is preselected; '' = do not buy now.
-    const pickedOf = (goalId: string) => {
-        const list = found[goalId] ?? [];
-        return list.find(r => r.bond.isin === (bondPick[goalId] ?? (list[0]?.fit === 2 ? '' : list[0]?.bond.isin)))?.bond;
-    };
+    // Picked by hand (null = do not buy now), else the best one found.
+    const pickedOf = (goalId: string): BondChoice | null | undefined => bondPick[goalId] !== undefined ? bondPick[goalId] : proposed[goalId];
 
     // ── Orders of the protection and growth lines ──
     const lineOrders = useMemo(() => plan.lines
@@ -124,9 +137,9 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
         const bondOrders = buys.map((c): Transaction => {
             const bond = pickedOf(c.goalId)!;
             const id = crypto.randomUUID();
-            bonds.push({ orderId: id, goalId: c.goalId, portfolioId: c.portfolioId!, nominal: c.toSearch, isin: bond.isin.toUpperCase(), label: bond.name, maturityDate: bond.maturityDate.slice(0, 10) });
-            // MOT quotes per 100 of nominal.
-            return { id, ticker: bond.isin.toUpperCase(), amount: c.toSearch / 100, price: bond.price!, date: today, direction: 'Buy', portfolioId: c.portfolioId, brokerId: c.brokerId };
+            bonds.push({ orderId: id, goalId: c.goalId, portfolioId: c.portfolioId!, nominal: c.toSearch, isin: bond.isin, label: bond.name, maturityDate: bond.maturityDate, source: bond.source });
+            // Quoted per 100 of nominal.
+            return { id, ticker: bond.isin, amount: c.toSearch / 100, price: bond.price, date: today, direction: 'Buy', portfolioId: c.portfolioId, brokerId: c.brokerId };
         });
         onReview({ orders: [...lineOrders.flatMap(x => x.orders), ...bondOrders], bonds, wires: wiresOn ? plan.wires : [], capex: plan.capex });
     };
@@ -153,7 +166,10 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
         ? orders.map(o => `${o.amount} × ${assetName(o.ticker)}`).join(', ')
         : 'no order possible with this amount: it stays in cash';
 
+    const pickingFor = plan.capex.find(c => c.goalId === picking);
+
     return (
+        <>
         <div className="modal-overlay" onClick={onClose}>
             <div className="modal-content ipm" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Investment plan">
                 <div className="ipm-head">
@@ -184,7 +200,7 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
                     <section className="ipm-level">
                         <h4>2 · Capex <span>{eur(plan.totals.security)}</span></h4>
                         {plan.capex.map(c => {
-                            const list = found[c.goalId];
+                            const bond = pickedOf(c.goalId);
                             return (
                                 <div key={c.goalId} className="ipm-capex">
                                     <label className="ipm-row">
@@ -199,16 +215,19 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
                                                 : `Stays in cash${c.noBoost ? `: ${NO_BOOST[c.noBoost]}` : ''}.`}
                                         {c.bondAmount > c.toSearch && ` ${eur(c.bondAmount - c.toSearch)} is already planned on a virtual bond.`}
                                     </p>
-                                    {c.toSearch > 0 && (!c.portfolioId
-                                        ? <p className="ipm-warn">No portfolio has the goal role: the bond has nowhere to go.</p>
-                                        : !list ? <p className="ipm-sub">Looking for bonds…</p>
-                                            : list.length === 0 ? <p className="ipm-warn">No Italian bond found maturing 1–6 months before: use “Find a bond” in Expense Planning.</p>
-                                                : (
-                                                    <select aria-label={`Bond for ${c.name}`} value={pickedOf(c.goalId)?.isin ?? ''} onChange={e => setBondPick(prev => ({ ...prev, [c.goalId]: e.target.value }))}>
-                                                        <option value="">Do not buy a bond now</option>
-                                                        {list.map(r => <option key={r.bond.isin} value={r.bond.isin}>{r.fit === 0 ? '★ ' : ''}{r.bond.name} · {r.bond.maturityDate.slice(0, 10)} · {r.bond.price!.toFixed(2)}{r.bond.yield != null ? ` · ${r.bond.yield.toFixed(2)}%` : ''}{r.tags.length ? ` · ${r.tags.join(', ')}` : ''}</option>)}
-                                                    </select>
-                                                ))}
+                                    {c.toSearch > 0 && (
+                                        <div className="ipm-row">
+                                            <span className="ipm-name">
+                                                {bond ? <>{bond.name} <small>· {bond.isin} · {bond.maturityDate} · {bond.price.toFixed(2)}{bond.yield != null ? ` · ${bond.yield.toFixed(2)}%` : ''}{c.portfolioId ? ` · in ${nameOf(c.portfolioId)}, on ${brokerName(c.brokerId)}` : ''}</small></>
+                                                    : bond === undefined ? <small>Looking for bonds…</small>
+                                                        : bondPick[c.goalId] === null ? <small>No bond now: the money stays in cash.</small>
+                                                            : <small>No Italian bond to suggest, 1–6 months before: widen the search.</small>}
+                                            </span>
+                                            <button type="button" className="btn btn-sm" aria-label={`Choose the bond for ${c.name}`} onClick={() => setPicking(c.goalId)}>{bond ? 'Change…' : 'Choose…'}</button>
+                                        </div>
+                                    )}
+                                    {c.toSearch > 0 && bond && !c.portfolioId && <p className="ipm-warn">No portfolio has the goal role: choose where the bond goes.</p>}
+                                    {bond && c.toSearch > 0 && bond.maturityDate > c.date && <p className="ipm-warn">⚠ It matures after the capex.</p>}
                                     <p className="ipm-ynab">{ynabSteps(c)}</p>
                                 </div>
                             );
@@ -241,6 +260,22 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
                 </div>
             </div>
         </div>
+        {pickingFor && (
+            <BondPickerModal
+                capexName={pickingFor.name}
+                capexDate={pickingFor.date.slice(0, 10)}
+                nominal={pickingFor.toSearch}
+                current={pickedOf(pickingFor.goalId) ?? undefined}
+                portfolioId={pickingFor.portfolioId}
+                brokerId={pickingFor.brokerId}
+                portfolios={portfolios}
+                brokers={scopedBrokers.filter(b => !b.illiquid)}
+                onPick={choice => { setBondPick(prev => ({ ...prev, [pickingFor.goalId]: choice })); setPicking(null); }}
+                onSkip={() => { setBondPick(prev => ({ ...prev, [pickingFor.goalId]: null })); setPicking(null); }}
+                onClose={() => setPicking(null)}
+            />
+        )}
+        </>
     );
 };
 

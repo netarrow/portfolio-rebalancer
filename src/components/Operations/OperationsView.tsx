@@ -190,7 +190,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
             // Quantity may have been corrected in the review: 1 = €100 of nominal.
             const nominal = Math.round(order.amount * 100 * 100) / 100;
             const years = (new Date(b.maturityDate).getTime() - Date.now()) / (365.25 * 86_400_000);
-            updateAssetSettings(b.isin, 'MOT', b.label, 'Bond', years <= 2 ? 'Short' : years <= 7 ? 'Medium' : 'Long');
+            updateAssetSettings(b.isin, b.source, b.label, 'Bond', years <= 2 ? 'Short' : years <= 7 ? 'Medium' : 'Long');
             setAssetMaturities({ [b.isin]: b.maturityDate });
             const res = addAllocation({ portfolioId: b.portfolioId, ynabGoalId: b.goalId, amount: nominal, ticker: b.isin, allowOverallocation: true });
             if (!res.ok) failed.push(`${b.label}: ${res.error}`);
@@ -345,7 +345,8 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
                     onClose={() => setActive(null)}
                 />
             )}
-            {active?.kind === 'invest-plan' && !planResult && (
+            {/* Kept open under the orders: going back finds the plan as it was left. */}
+            {active?.kind === 'invest-plan' && (
                 <InvestmentPlanModal
                     data={investment}
                     stale={todos.filter(t => t.kind === 'prices' || t.kind === 'liquidity').map(t => t.title.toLowerCase())}

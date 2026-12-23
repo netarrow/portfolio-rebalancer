@@ -97,6 +97,8 @@ export interface PlanCapex {
     /** Account its YNAB cash sits on. */
     cashAt?: string;
     portfolioId?: string;
+    /** Account to buy its bond on, when chosen by hand. */
+    brokerId?: string;
     /** Its target is read off YNAB's own goal: lowering that would lower the capex itself. */
     targetFromYnabGoal?: boolean;
 }
@@ -372,7 +374,8 @@ export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan 
     const pots = new Map<string, number>();
     accounts.forEach(a => { if (a.amount > EPS) pots.set(a.brokerId, round((pots.get(a.brokerId) ?? 0) + a.amount)); });
     const brokerFor = (l: Omit<PlanLine, 'from'>) =>
-        l.portfolioId ? input.brokerOf?.(l.portfolioId) : undefined;
+        (l.goalId && l.portfolioId ? input.capex.find(c => c.goalId === l.goalId)?.brokerId : undefined)
+            ?? (l.portfolioId ? input.brokerOf?.(l.portfolioId) : undefined);
     const need = lines.map(l => ({ line: l, to: brokerFor(l), left: l.amount, from: [] as PlanAccount[] }));
     const draw = (n: typeof need[number], brokerId: string) => {
         const used = round(Math.min(pots.get(brokerId) ?? 0, n.left));
@@ -403,7 +406,7 @@ export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan 
     // The YNAB cash a bond is bought with may sit on another account.
     capex.filter(c => c.bondAmount > 0).forEach(c => {
         const own = input.capex.find(x => x.goalId === c.goalId)!;
-        c.brokerId = need.find(n => n.line.goalId === c.goalId)?.to ?? (c.portfolioId ? input.brokerOf?.(c.portfolioId) : undefined) ?? own.cashAt;
+        c.brokerId = own.brokerId ?? need.find(n => n.line.goalId === c.goalId)?.to ?? (c.portfolioId ? input.brokerOf?.(c.portfolioId) : undefined) ?? own.cashAt;
         const saved = round(c.toSearch - c.amount);
         if (c.brokerId && own.cashAt && own.cashAt !== c.brokerId && saved > EPS) wire(own.cashAt, c.brokerId, saved);
     });
