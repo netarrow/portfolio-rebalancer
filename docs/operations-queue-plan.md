@@ -41,20 +41,22 @@ every view keeps its own buttons; the page reuses their functions and modals.
 | Capex due within 60 days that needs selling, or is short | `useMaturityLadder` (`fromSelling`, `missing`) | open Expense Planning |
 | Free-buy list missing this month | a broker with a list in the last 3 months and none for this one | open Settings |
 
-| **Investment plan** (always first) | `buildInvestmentPlan` (`utils/investmentPlan.ts`) over the cash plan, the Security Buffer report, the PAC due within 30 days and the capex | `InvestmentPlanModal`: every amount editable, bonds searched per capex → `OrdersReviewModal` → transfers, transactions and bond allocations in one confirmation |
+| **Investment plan** (always first) | `buildInvestmentPlan` (`utils/investmentPlan.ts`) over the cash plan, the Security Buffer report, the capex | `InvestmentPlanModal`: every amount editable, bonds searched per capex → `OrdersReviewModal` → transfers, transactions and bond allocations in one confirmation |
 
 ## Investment plan
 
-One answer for the cash to invest: protection → PAC → capex → growth.
+One answer for the cash to invest: protection → capex → growth.
 
-- Protection takes everything while it is below target, PAC money included
-  (their to-dos then say they are suspended).
+- Protection takes everything while it is below target, and the PAC to-dos
+  say to wait if it stays short.
+- The PAC take nothing from this cash: monthly income pays them, the plan is
+  for the cash left over.
 - Each dated capex gets what its saving plan asks for by now (its cycle, or the
   last 5 years before the date). Its YNAB cash is then topped up to the next
   multiple of €1,000, the bond lot. The date decides who goes first: the nearest
   capex, whatever it misses to the lot once its saving years have started; a later one only when the nearer ones
   have theirs and at most €500 is missing. The capex must be at least €3,000 and
-  the capex take at most half of the money left after protection and PAC. Due
+  the capex take at most half of the money left after protection. Due
   within 12 months: cash, no bond.
 - Growth follows the parent/child ratio on the value after the purchase.
 - The new YNAB target (capex target − invested) is only suggested. The [PRB]

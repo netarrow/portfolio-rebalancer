@@ -5,7 +5,7 @@ import { fetchBondProposals } from '../../services/bondProposals';
 import { rankCapexBonds, type RankedBond } from '../../utils/bondRanking';
 import { buildCashInvestOrders } from '../../utils/operationsQueue';
 import {
-    buildInvestmentPlan, pacKey, type CapexPlan, type InvestmentPlanOverrides, type InvestmentPlanWarning, type NoBoostReason, type PlanWire,
+    buildInvestmentPlan, type CapexPlan, type InvestmentPlanOverrides, type InvestmentPlanWarning, type NoBoostReason, type PlanWire,
 } from '../../utils/investmentPlan';
 import type { InvestmentPlanData } from './useInvestmentPlan';
 import './InvestmentPlan.css';
@@ -58,7 +58,7 @@ const MIN_MONTHS = 1;
 const MAX_MONTHS = 6;
 
 /**
- * One plan for the cash to invest: protection, PAC, capex, growth. Every
+ * One plan for the cash to invest: protection, capex, growth. Every
  * figure can be corrected and the rest adapts; the orders are reviewed next,
  * and nothing is recorded before that.
  */
@@ -67,7 +67,6 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
     const [total, setTotal] = useState<string>();
     const [protection, setProtection] = useState<string>();
     const [capexText, setCapexText] = useState<Record<string, string>>({});
-    const [pac, setPac] = useState<Record<string, boolean>>({});
     const [bondPick, setBondPick] = useState<Record<string, string>>({});
     const [found, setFound] = useState<Record<string, RankedBond[]>>({});
     const [wiresOn, setWiresOn] = useState(true);
@@ -75,11 +74,11 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
 
     const plan = useMemo(() => {
         const overrides: InvestmentPlanOverrides = {
-            total: num(total), protection: num(protection), pac,
+            total: num(total), protection: num(protection),
             capex: Object.fromEntries(Object.entries(capexText).flatMap(([id, t]) => num(t) === undefined ? [] : [[id, num(t)!]])),
         };
         return buildInvestmentPlan({ ...data.input, overrides });
-    }, [data.input, total, protection, pac, capexText]);
+    }, [data.input, total, protection, capexText]);
 
     const nameOf = (id?: string) => portfolios.find(p => p.id === id)?.name ?? 'no portfolio';
     const brokerName = (id?: string) => brokers.find(b => b.id === id)?.name ?? 'no broker';
@@ -147,6 +146,7 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
         }
     };
 
+    const suspendedPac = [...new Set(plan.pacs.filter(p => p.status === 'suspended').map(p => p.name))];
     const growth = lineOrders.filter(x => x.line.level === 'growth');
     const prot = lineOrders.filter(x => x.line.level === 'protection');
     const ordersText = (orders: Transaction[]) => orders.length > 0
@@ -162,7 +162,7 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
                         <input inputMode="decimal" aria-label="Amount to invest" value={total ?? String(Math.floor(data.plan.available))} onChange={e => setTotal(e.target.value)} />
                     </label>
                 </div>
-                <p className="ipm-hint">Change any amount: what follows adapts. Buys only, and nothing is recorded until you confirm the orders.</p>
+                <p className="ipm-hint">Change any amount: what follows adapts. Buys only, and nothing is recorded until you confirm the orders. PAC are not counted: your monthly income pays them.</p>
                 {stale.length > 0 && <p className="ipm-warn">⚠ First, for reliable figures: {stale.join(', ')}.</p>}
                 {[...data.warnings, ...plan.warnings].map((w, i) => <p key={i} className="ipm-warn">⚠ {warningText(w)}</p>)}
 
@@ -175,30 +175,14 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
                                 <input inputMode="decimal" aria-label="Amount for the emergency fund" value={protection ?? String(Math.round(plan.totals.protection))} onChange={e => setProtection(e.target.value)} />
                             </label>
                             {prot.map(x => <p key={x.line.portfolioId} className="ipm-sub">{eur(x.line.amount)} in {nameOf(x.line.portfolioId)}, on {brokerName(x.line.brokerId)}: {ordersText(x.orders)}</p>)}
-                            {plan.protectionGapLeft > 0 && <p className="ipm-warn">Still {eur(plan.protectionGapLeft)} below its target after this.</p>}
+                            {plan.protectionGapLeft > 0 && <p className="ipm-warn">Still {eur(plan.protectionGapLeft)} below its target after this.{suspendedPac.length > 0 && ` Until it is covered, send there the PAC money too: ${suspendedPac.join(', ')}.`}</p>}
                         </>
                     )}
                 </section>
 
-                {plan.pacs.length > 0 && (
-                    <section className="ipm-level">
-                        <h4>2 · PAC <span>{eur(plan.totals.pac)}</span></h4>
-                        {plan.pacs.map(p => (
-                            <label key={pacKey(p)} className="ipm-row">
-                                <span className="ipm-name">
-                                    <input type="checkbox" checked={p.status === 'kept'} onChange={e => setPac(prev => ({ ...prev, [pacKey(p)]: e.target.checked }))} /> {p.name}
-                                    <small> · {p.dueDate}{p.status === 'suspended' && pac[pacKey(p)] === undefined ? ' · suspended, protection comes first' : p.status === 'short' && pac[pacKey(p)] !== false ? ' · not enough cash' : ''}</small>
-                                </span>
-                                <span>{eur(p.amount)}</span>
-                            </label>
-                        ))}
-                        <p className="ipm-sub">Only set aside here: each instalment is registered from its own to-do.</p>
-                    </section>
-                )}
-
                 {plan.capex.length > 0 && (
                     <section className="ipm-level">
-                        <h4>3 · Capex <span>{eur(plan.totals.security)}</span></h4>
+                        <h4>2 · Capex <span>{eur(plan.totals.security)}</span></h4>
                         {plan.capex.map(c => {
                             const list = found[c.goalId];
                             return (
@@ -234,7 +218,7 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
                 )}
 
                 <section className="ipm-level">
-                    <h4>4 · Growth <span>{eur(plan.totals.growth)}</span></h4>
+                    <h4>3 · Growth <span>{eur(plan.totals.growth)}</span></h4>
                     {growth.length === 0 ? <p className="ipm-sub">Nothing left for growth.</p> : growth.map(x => (
                         <div key={x.line.portfolioId}>
                             <div className="ipm-row"><span className="ipm-name">{nameOf(x.line.portfolioId)} <small>· on {brokerName(x.line.brokerId)}</small></span><span>{eur(x.line.amount)}</span></div>

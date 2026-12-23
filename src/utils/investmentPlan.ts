@@ -5,13 +5,16 @@
  *
  *  1. PROTECTION — the emergency fund (Security Buffer's L1) up to its target,
  *     net of the fund cash already waiting on the accounts. While it is not
- *     covered it takes everything, the PAC money included.
- *  2. PAC        — the instalments due, once protection is covered.
- *  3. SECURITY   — each dated capex up to what its saving plan asks for by now,
+ *     covered it takes everything.
+ *  2. SECURITY   — each dated capex up to what its saving plan asks for by now,
  *     nearest date first; the ones past the cash horizon are bought as bonds,
  *     in whole lots.
- *  4. GROWTH     — the rest, over the growth groups, parent and children
+ *  3. GROWTH     — the rest, over the growth groups, parent and children
  *     brought toward the configured ratio on the value AFTER the purchase.
+ *
+ * The PAC are not part of it: monthly income pays them, while this places the
+ * cash left over (at the end of the year, say). They are only told to wait, and
+ * feed the emergency fund, while protection stays short after the plan.
  *
  * A capex is part invested, part cash saved up in its YNAB category, and bonds
  * come in lots of €1,000: the cash (with the quota it just got) aims at the next
@@ -52,9 +55,9 @@ export interface InvestmentPlanRules {
     boostMaxGap: number;
     /** Top up only a capex whose target is at least this, €… */
     boostMinTarget: number;
-    /** …and while the capex take at most this share (0..1) of the money left after protection and PAC. */
+    /** …and while the capex take at most this share (0..1) of the money left after protection. */
     boostMaxShare: number;
-    /** PAC instalments due within this many days are reserved. */
+    /** PAC instalments due within this many days are looked at. */
     pacDays: number;
 }
 
@@ -128,15 +131,13 @@ export interface InvestmentPlanOverrides {
     /** Invest at most this much of the money. */
     total?: number;
     protection?: number;
-    /** pacKey → reserve it (true) or not (false), whatever protection says. */
-    pac?: Record<string, boolean>;
     /** goalId → new money. */
     capex?: Record<string, number>;
 }
 
 export const pacKey = (p: { planId: string; dueDate: string }): string => `${p.planId}:${p.dueDate}`;
 
-export type PlanLevel = 'protection' | 'pac' | 'security' | 'growth';
+export type PlanLevel = 'protection' | 'security' | 'growth';
 
 export interface PlanLine {
     level: PlanLevel;
@@ -145,7 +146,6 @@ export interface PlanLine {
     label: string;
     amount: number;
     goalId?: string;
-    pacPlanId?: string;
     dueDate?: string;
     /** Account the orders go to: the portfolio's own, else the one with most of the money. */
     brokerId?: string;
@@ -212,7 +212,7 @@ export interface InvestmentPlan {
     /** Protection still missing after the plan. */
     protectionGapLeft: number;
     /** 'suspended' = its money goes to protection first; 'short' = not enough cash. */
-    pacs: (PlanPac & { status: 'kept' | 'suspended' | 'short' })[];
+    pacs: (PlanPac & { status: 'kept' | 'suspended' })[];
     capex: CapexPlan[];
     /** Between the account holding the money and the one the portfolio trades through. */
     wires: PlanWire[];
@@ -269,18 +269,12 @@ export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan 
         }
     }
 
-    // ── 2. PAC ─────────────────────────────────────────────────────────
-    const pacs = [...input.pacs].sort((a, b) => a.dueDate.localeCompare(b.dueDate)).map(p => {
-        const forced = over.pac?.[pacKey(p)];
-        // Protection typed by hand: the choice is made, the PAC go on.
-        if (forced !== false && (forced || protectionGap <= EPS || over.protection !== undefined) && p.amount <= left + EPS) {
-            spend({ level: 'pac', label: p.name, portfolioId: p.portfolioId, pacPlanId: p.planId, dueDate: p.dueDate, amount: p.amount });
-            return { ...p, status: 'kept' as const };
-        }
-        return { ...p, status: hadGap ? 'suspended' as const : 'short' as const };
-    });
+    // The PAC take nothing from this cash: income pays them. While protection is
+    // still short, though, their money should go there too.
+    const pacs = [...input.pacs].sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+        .map(p => ({ ...p, status: protectionGap > EPS ? 'suspended' as const : 'kept' as const }));
 
-    // ── 3. Security ────────────────────────────────────────────────────
+    // ── 2. Security ────────────────────────────────────────────────────
     const base = left;
     const open = input.capex.filter(c => c.target > 0 && c.date).map(c => {
         const req = goalRequirement({ id: c.goalId, name: c.name, amount: c.target, targetDate: c.date, cycleYears: c.cycleYears ?? rules.savingYears, funded: c.funded }, input.now);
@@ -346,11 +340,9 @@ export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan 
         };
     }).filter(c => c.amount > EPS || c.quota > EPS || c.bondAmount > 0 || !!c.noBoost || over.capex?.[c.goalId] !== undefined);
 
-    // ── 4. Growth ──────────────────────────────────────────────────────
-    // The PAC kept above are bought too: they count in the values.
-    const pacInto = (id: string) => pacs.filter(p => p.status === 'kept' && p.portfolioId === id).reduce((s, p) => s + p.amount, 0);
+    // ── 3. Growth ──────────────────────────────────────────────────────
     const groups = input.growth.filter(g => g.members.length > 0).map(g => {
-        const members = g.members.map(m => ({ ...m, value: Math.max(0, m.value) + pacInto(m.portfolio.id) }));
+        const members = g.members.map(m => ({ ...m, value: Math.max(0, m.value) }));
         return { ...g, members, value: members.reduce((s, m) => s + m.value, 0) };
     });
     const allGrowth = groups.reduce((s, g) => s + g.value, 0);
@@ -380,8 +372,7 @@ export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan 
     const pots = new Map<string, number>();
     accounts.forEach(a => { if (a.amount > EPS) pots.set(a.brokerId, round((pots.get(a.brokerId) ?? 0) + a.amount)); });
     const brokerFor = (l: Omit<PlanLine, 'from'>) =>
-        l.pacPlanId ? input.pacs.find(p => p.planId === l.pacPlanId)?.brokerId
-            : l.portfolioId ? input.brokerOf?.(l.portfolioId) : undefined;
+        l.portfolioId ? input.brokerOf?.(l.portfolioId) : undefined;
     const need = lines.map(l => ({ line: l, to: brokerFor(l), left: l.amount, from: [] as PlanAccount[] }));
     const draw = (n: typeof need[number], brokerId: string) => {
         const used = round(Math.min(pots.get(brokerId) ?? 0, n.left));
@@ -421,7 +412,7 @@ export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan 
     return {
         available,
         lines: need.map(n => ({ ...n.line, ...(n.to ? { brokerId: n.to } : {}), from: n.from })),
-        totals: { protection: total('protection'), pac: total('pac'), security: total('security'), growth: total('growth') },
+        totals: { protection: total('protection'), security: total('security'), growth: total('growth') },
         protectionGapLeft: Math.max(0, protectionGap),
         pacs, capex, wires: [...wires.values()], unassigned: left, warnings,
     };
@@ -559,7 +550,7 @@ export const INVEST_PLAN_KEY = 'invest-plan';
 /** Below this (€) the money is not worth a plan. */
 export const INVEST_PLAN_MIN = 100;
 
-/** Anything in the plan to act on: money placed beyond the PAC (they have their own to-do), or a bond to buy with cash already saved. */
+/** Anything in the plan to act on: money placed, or a bond to buy with cash already saved. */
 export const planIsActionable = (plan: InvestmentPlan): boolean =>
     plan.totals.protection + plan.totals.security + plan.totals.growth >= INVEST_PLAN_MIN || plan.capex.some(c => c.toSearch > 0);
 
@@ -611,7 +602,6 @@ export const crossInvestmentPlan = (todos: OperationTodo[], plan: InvestmentPlan
     if (!actionable) return rest;
     const parts = [
         plan.totals.protection > 0 ? `protection ${eur(plan.totals.protection)}` : '',
-        plan.totals.pac > 0 ? `PAC ${eur(plan.totals.pac)}` : '',
         plan.totals.security > 0 ? `capex ${eur(plan.totals.security)}` : '',
         plan.totals.growth > 0 ? `growth ${eur(plan.totals.growth)}` : '',
     ].filter(Boolean);

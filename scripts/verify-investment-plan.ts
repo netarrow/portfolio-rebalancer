@@ -42,7 +42,7 @@ const run = (label: string, input: InvestmentPlanInput) => {
 };
 const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, portfolioId: 'core', brokerId: 'A' };
 
-// ── The whole cascade: 12,000 = 2,000 fund + 500 PAC + 4,000 capex + 5,500 growth
+// ── The whole cascade: 12,000 = 2,000 fund + 4,000 capex + 6,000 growth; the PAC takes nothing
 {
     // Target 10,000 in 3 years over 5 = 40% by now.
     const p = run('cascade', base({
@@ -53,22 +53,20 @@ const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, por
     eq('cascade: PAC kept once protection is covered', p.pacs[0].status, 'kept');
     eq('cascade: capex quota', p.totals.security, 4000);
     eq('cascade: four lots', [p.capex[0].bondAmount, p.capex[0].toSearch, p.capex[0].keptCash], [4000, 4000, 0]);
-    // 34,500 + 6,000 + 5,500 = 46,000 → 36,800 / 9,200.
-    eq('cascade: parent toward its ratio, PAC counted', p.lines.find(l => l.level === 'growth' && l.portfolioId === 'core')!.amount, 2300);
+    // 34,000 + 6,000 + 6,000 = 46,000 → 36,800 / 9,200.
+    eq('cascade: parent toward its ratio, PAC not counted', into(p, 'core'), 2800);
     eq('cascade: child toward its ratio', into(p, 'buffer'), 3200);
 }
 
-// ── Protection compromised: everything goes there, PAC included ────────
+// ── Protection compromised: everything goes there ────────
 {
     const p = run('compromised', base({ protection: { target: 30000, portfolios: [{ id: 'fund', value: 5000 }], cash: 0 }, pacs: [pac], capex: [capex()] }));
     eq('compromised: all to protection', p.totals.protection, 12000);
     eq('compromised: PAC suspended', p.pacs[0].status, 'suspended');
     eq('compromised: what is still missing', p.protectionGapLeft, 13000);
-    eq('compromised: nothing else', [p.totals.pac, p.totals.security, p.totals.growth], [0, 0, 0]);
+    eq('compromised: nothing else', [p.totals.security, p.totals.growth], [0, 0]);
     const tight = run('tight', base({ accounts: [{ brokerId: 'A', amount: 2300 }], protection: { target: 10000, portfolios: [{ id: 'fund', value: 8000 }], cash: 0 }, pacs: [pac] }));
-    eq('tight: PAC money used by protection', [tight.pacs[0].status, tight.totals.protection], ['suspended', 2000]);
-    const short = run('short', base({ accounts: [{ brokerId: 'A', amount: 300 }], pacs: [pac] }));
-    eq('short: protection fine, cash is not enough', short.pacs[0].status, 'short');
+    eq('tight: protection covered, the PAC goes on and takes nothing', [tight.pacs[0].status, tight.totals.protection, tight.totals.growth], ['kept', 2000, 300]);
     const two = run('two funds', base({ protection: { target: 10000, portfolios: [{ id: 'f1', value: 5000 }, { id: 'f2', value: 2000 }], cash: 0 } }));
     eq('two funds: the light one is filled', [into(two, 'f1'), into(two, 'f2')], [0, 3000]);
 }
@@ -177,10 +175,9 @@ const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, por
     const c = capex({ date: '2029-01-01' });
     const low = { protection: { target: 10000, portfolios: [{ id: 'fund', value: 0 }], cash: 0 } };
     const p = run('typed protection', base({ ...low, pacs: [pac], capex: [c], overrides: { protection: 1000 } }));
-    eq('typed protection: the rest goes on, PAC included', [p.totals.protection, p.pacs[0].status, p.totals.security, p.totals.growth], [1000, 'kept', 4000, 6500]);
+    eq('typed protection: the rest goes on, the PAC should still wait', [p.totals.protection, p.pacs[0].status, p.totals.security, p.totals.growth], [1000, 'suspended', 4000, 7000]);
     const none = run('protection at zero', base({ ...low, overrides: { protection: 0 } }));
     eq('protection at zero: nothing there', [none.totals.protection, none.protectionGapLeft], [0, 10000]);
-    eq('PAC turned off', run('pac off', base({ pacs: [pac], overrides: { pac: { 'p1:2026-01-10': false } } })).totals.pac, 0);
     const typed = run('typed capex', base({ capex: [c], overrides: { capex: { car: 1700 } } }));
     eq('typed capex: taken as is, no top-up', [typed.capex[0].amount, typed.capex[0].boost, typed.capex[0].bondAmount, typed.capex[0].keptCash], [1700, 0, 1000, 700]);
     const total = run('typed total', base({ accounts: [{ brokerId: 'A', amount: 3000 }, { brokerId: 'B', amount: 9000 }], overrides: { total: 10000 } }));
@@ -216,8 +213,8 @@ const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, por
     eq('queue: a wire it owes stays', [wire[1].cashAction, wire[1].transfer?.amount], ['transfer', 500]);
     const susp = crossInvestmentPlan([todo({ key: 'pac:p1:2026-01-10', kind: 'pac', urgency: 'overdue' })], buildInvestmentPlan(base({ pacs: [pac], protection: { target: 90000, portfolios: [{ id: 'fund', value: 0 }], cash: 0 } })));
     eq('queue: a suspended PAC says so', [susp[1].urgency, susp[1].detail.startsWith('Suspended')], ['info', true]);
-    const onlyPac = buildInvestmentPlan(base({ accounts: [{ brokerId: 'A', amount: 500 }], pacs: [pac] }));
-    eq('queue: PAC money only, no plan and no "invest"', crossInvestmentPlan([todo({ key: 'broker-cash:A', kind: 'broker-cash', brokerId: 'A', amount: 500 })], onlyPac), []);
+    const withPac = crossInvestmentPlan([todo({ key: 'pac:p1:2026-01-10', kind: 'pac' })], buildInvestmentPlan(base({ accounts: [{ brokerId: 'A', amount: 500 }], pacs: [pac] })));
+    eq('queue: a PAC due leaves the plan whole, and its to-do as it was', [withPac[0].amount, withPac[0].detail, withPac[1].urgency], [500, 'growth €500', 'due']);
     eq('queue: no roles, a hint and the old to-dos', crossInvestmentPlan([todo({ key: 'broker-cash:A', kind: 'broker-cash', brokerId: 'A', amount: 12000 })], buildInvestmentPlan(base({ growth: [] }))).map(t => t.key), ['broker-cash:A', 'invest-plan:setup']);
 }
 
