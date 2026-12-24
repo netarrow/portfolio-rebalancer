@@ -4,7 +4,7 @@ import { SecurityProvider } from './context/SecurityContext';
 import UnlockGate from './components/Security/UnlockGate';
 import Layout from './components/Layout/Layout';
 
-type View = 'home' | 'dashboard' | 'transactions' | 'settings' | 'portfolios' | 'brokers' | 'goals' | 'forecast' | 'stats' | 'performance' | 'disclaimer' | 'globalRebalancing' | 'summary' | 'pac' | 'fundRelocation' | 'operations' | 'ynabTracking' | 'ynabSettings';
+type View = 'home' | 'dashboard' | 'transactions' | 'settings' | 'portfolios' | 'brokers' | 'goals' | 'forecast' | 'stats' | 'performance' | 'disclaimer' | 'globalRebalancing' | 'summary' | 'pac' | 'fundRelocation' | 'operations' | 'ynabTracking' | 'ynabSettings' | 'wealthPlan';
 
 import TransactionForm from './components/Transactions/TransactionForm';
 import TransactionList from './components/Transactions/TransactionList';
@@ -29,6 +29,7 @@ import AssetScopeToggles from './components/Layout/AssetScopeToggles';
 import PacView from './components/Pac/PacView';
 import FundRelocationView from './components/FundRelocation/FundRelocationView';
 import OperationsView from './components/Operations/OperationsView';
+import WealthPlanView from './components/WealthPlan/WealthPlanView';
 import HomeView from './components/Home/HomeView';
 import BrokerMinLiquiditySync from './components/Brokers/BrokerMinLiquiditySync';
 
@@ -128,6 +129,7 @@ function App() {
       case 'performance': return <PerformanceView />;
       case 'disclaimer': return <DisclaimerView />;
       case 'globalRebalancing': return <GlobalRebalancingPage />;
+      case 'wealthPlan': return <WealthPlanView onNavigate={view => setCurrentView(view)} />;
       case 'pac': return <PacView />;
       default: return <DashboardView onNavigateToDisclaimer={() => setCurrentView('disclaimer')} />;
     }

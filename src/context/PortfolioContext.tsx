@@ -1,14 +1,17 @@
 import React, { createContext, useContext, useMemo, useEffect, useState, useRef } from 'react';
 import { calculateAssets, isGroupKey, isCashTicker, isVirtualBondTicker } from '../utils/portfolioCalculations';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import type { Transaction, Asset, AssetClass, PortfolioSummary, AssetSubClass, Portfolio, AllocationGroup, AssetDefinition, Broker, MacroAllocation, GoalAllocation, AssetAllocationSettings, PortfolioTargetConfig, LiquidityTargetConfig, Goal, YnabConfig, YnabCategory, YnabCategoryMapping, YnabMappingTarget, YnabFundingSettings, YnabCategoryGroupSummary, YnabGoal, SinkingCycle, YnabGoalAllocation, YnabGoalSyncCandidate, YnabMacroCategory, YnabMacroMappings, YnabDecisionHorizon, YnabLinkedCategory, YnabMonthSnapshot, YnabSpendingHistoryByBudget, PriceHistoryMap, PricePoint, VirtualBond, FreeCommissionPeriod, PlannedForecastExpense, AssetScope, Person, YnabAccountMapping, YnabAccountMappings, YnabBudgetRef, BrokerLiquiditySyncRow, BrokerAccrual, PacPlan, PacExecution, PriceSource, GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabGoalQuote, OperationRecord, SecurityBufferSettings } from '../types';
-import { getVirtualBondTicker, getVirtualBondId, DEFAULT_YNAB_FUNDING_SETTINGS, DEFAULT_SECURITY_BUFFER_SETTINGS, EMPTY_YNAB_TRACKING_CONFIG } from '../types';
+import type { Transaction, Asset, AssetClass, PortfolioSummary, AssetSubClass, Portfolio, AllocationGroup, AssetDefinition, Broker, MacroAllocation, GoalAllocation, AssetAllocationSettings, PortfolioTargetConfig, LiquidityTargetConfig, Goal, YnabConfig, YnabCategory, YnabCategoryMapping, YnabMappingTarget, YnabFundingSettings, YnabCategoryGroupSummary, YnabGoal, SinkingCycle, YnabGoalAllocation, YnabGoalSyncCandidate, YnabMacroCategory, YnabMacroMappings, YnabDecisionHorizon, YnabLinkedCategory, YnabMonthSnapshot, YnabSpendingHistoryByBudget, PriceHistoryMap, PricePoint, VirtualBond, FreeCommissionPeriod, PlannedForecastExpense, AssetScope, Person, YnabAccountMapping, YnabAccountMappings, YnabBudgetRef, BrokerLiquiditySyncRow, BrokerAccrual, PacPlan, PacExecution, PriceSource, GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabGoalQuote, OperationRecord, SecurityBufferSettings, WealthPlanSettings } from '../types';
+import { getVirtualBondTicker, getVirtualBondId, DEFAULT_YNAB_FUNDING_SETTINGS, DEFAULT_SECURITY_BUFFER_SETTINGS, DEFAULT_WEALTH_PLAN_SETTINGS, EMPTY_YNAB_TRACKING_CONFIG } from '../types';
 import { normalizeYnabTrackingConfig, withEntry } from '../utils/ynabTrackingPlan';
 import { checkYnabGuardBudget, checkYnabWriteTarget } from '../utils/ynabWriteGuard';
 import { executeMigration, executeReassignment, executeRevaluation, buildOrphanRelease, goalHeldUnits, goalsHoldingShares, rollbackWriteEntry, rollbackDependents, normalizeYnabWriteLog, normalizeYnabGoalQuotes, migratedBrokerIds, upsertWriteLogEntry, type MigrationPreview, type ReassignmentPreview, type RevaluationPreview, type YnabWriteApi } from '../utils/ynabWriteBack';
 import type { PortfolioTargetUnit } from '../types';
 import { resolveAmountTargets, derivePercentAllocations, sameAllocations } from '../utils/amountTargets';
 import { appendDailySnapshot, upsertTickerHistory, mergeHistoryMaps, mergeLatestCloses, priceAtDetailed } from '../utils/priceHistory';
+import { alignForecastWithGoals, followGoalsInForecast, isToolGoal, linkGoalToCategory, makeToolGoal } from '../utils/toolGoals';
+import { payGoal, reopenGoal, undoPayment } from '../utils/paidGoals';
+import { normalizeWealthPlanSettings } from '../utils/wealthPyramid';
 import { addPeriods, carryInFor, computeInstalment, generateInstalments } from '../utils/pacSchedule';
 import type { PortfolioInstalment } from '../utils/pacPortfolio';
 import { fetchAssetHistory } from '../services/marketData';
@@ -22,7 +25,6 @@ import type { CapexNoteRow, FreshCapexCategory } from '../utils/ynabCapexNotes';
 import { addOperationRecord, normalizeOperations } from '../utils/operationsQueue';
 import { parsePrbLine, stripInvestedTag } from '../utils/ynabGoalParser';
 import { buildPlannedForecastExpenses, isForecastableYnabGoal } from '../utils/plannedForecastExpenses';
-import { nextCycle } from '../utils/sinkingFunds';
 import { mergeYnabGoalsFromCandidates, resolveGoalTarget } from '../utils/ynabGoalSync';
 import { buildFundingCommit, isRegisterableOrder, roundCents } from '../utils/ynabFundingPlan';
 import type { FundingOrder, FundingTransfer } from '../utils/ynabFundingPlan';
@@ -43,9 +45,10 @@ import { MERGED_PORTFOLIO_PREFIX, isMergedPortfolioId } from '../utils/mergedGro
  */
 const GROUP_RATIO_MIGRATION_KEY = 'portfolio_group_ratio_migrated_v2';
 import Swal from 'sweetalert2';
-import { encrypt, decrypt, uploadToAzure, downloadFromAzure } from '../services/azureSync';
+import { encrypt, decrypt, uploadToAzure, downloadFromAzure, readAzureCopy } from '../services/azureSync';
+import { azureCopyState, backupFingerprint } from '../utils/azureGuard';
 import type { AzureConfig, SyncPayload } from '../services/azureSync';
-import { backupStorageEntries, buildBackupData, parseBackupData, type BackupData, type ParsedBackup, type StoredBackupField } from '../utils/backupPayload';
+import { backupStorageEntries, buildBackupData, isEmptyBackup, parseBackupData, type BackupData, type ParsedBackup, type StoredBackupField } from '../utils/backupPayload';
 import { SecurityContext } from './SecurityContext';
 
 // Legacy Type for Migration
@@ -162,8 +165,6 @@ interface PortfolioContextType {
     /** goalId → € added to its YNAB cash as known here, until the next sync reads the real one. */
     adjustYnabGoalCash: (deltas: Record<string, number>) => void;
     setYnabGoalCycle: (goalId: string, cycle: SinkingCycle | null) => void;
-    /** After the purchase: the next date, the price by then, a new cycle. */
-    renewYnabGoalCycle: (goalId: string) => void;
     // Funding plan: how the mapped categories are turned into wires and orders,
     // and the one-click registration of the orders it proposes.
     ynabFundingSettings: YnabFundingSettings;
@@ -298,6 +299,17 @@ interface PortfolioContextType {
     // Security Buffer target (Portfolios page)
     securityBufferSettings: SecurityBufferSettings;
     setSecurityBufferSettings: (next: SecurityBufferSettings) => void;
+    // Goal Pyramid (Plan → Goal Pyramid)
+    wealthPlanSettings: WealthPlanSettings;
+    updateWealthPlan: (update: (prev: WealthPlanSettings) => WealthPlanSettings) => void;
+    /** A goal with no YNAB category: created when `id` is absent. Returns its id. */
+    saveToolGoal: (goal: { id?: string; name: string; amount: number; targetDate?: string }) => string;
+    /** The expense was made on that day. A one-off closes; a cyclical one is emptied and starts its next cycle. */
+    markGoalPaid: (goalId: string, paidAt: string) => void;
+    /** Undo of the last payment: its investments are allocated to it again. */
+    reopenPaidGoal: (goalId: string) => void;
+    /** Merge a goal created here into a YNAB category (its capex, when it has one). */
+    linkToolGoal: (goalId: string, categoryId: string) => boolean;
     addPacPlan: (plan: PacPlan) => void;
     updatePacPlan: (plan: PacPlan) => void;
     deletePacPlan: (id: string) => void;
@@ -428,6 +440,20 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const securityBufferSettings = useMemo<SecurityBufferSettings>(
         () => ({ ...DEFAULT_SECURITY_BUFFER_SETTINGS, ...storedSecurityBufferSettings, roles: storedSecurityBufferSettings?.roles ?? {} }),
         [storedSecurityBufferSettings]);
+    const [storedWealthPlan, setStoredWealthPlan] = useLocalStorage<WealthPlanSettings>('portfolio_wealth_plan', DEFAULT_WEALTH_PLAN_SETTINGS);
+    const wealthPlanSettings = useMemo(() => normalizeWealthPlanSettings(storedWealthPlan), [storedWealthPlan]);
+    const updateWealthPlan = (update: (prev: WealthPlanSettings) => WealthPlanSettings) =>
+        setStoredWealthPlan(prev => update(normalizeWealthPlanSettings(prev)));
+
+    // The first version of the Goal Pyramid kept its own goals: they join the others.
+    useEffect(() => {
+        const old = (storedWealthPlan as { goals?: { id: string; name: string; amount: number; targetDate?: string }[] } | null)?.goals;
+        if (!old) return;
+        const joined = old.map(g => makeToolGoal(g));
+        setYnabGoals(prev => [...prev, ...joined.filter(g => !prev.some(x => x.id === g.id))]);
+        setStoredPlannedForecastExpenses(prev => prev && followGoalsInForecast(prev, [], joined, [], []));
+        setStoredWealthPlan(prev => normalizeWealthPlanSettings(prev));
+    }, [storedWealthPlan, setYnabGoals, setStoredWealthPlan, setStoredPlannedForecastExpenses]);
 
     // Auto-seed the forecast planned expenses the first time forecastable YNAB
     // goals exist. Runs only while the stored value is null: once the user has
@@ -438,6 +464,13 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!ynabGoals.some(isForecastableYnabGoal)) return;
         setStoredPlannedForecastExpenses(buildPlannedForecastExpenses(ynabGoals, ynabGoalAllocations, portfolios));
     }, [storedPlannedForecastExpenses, ynabGoals, ynabGoalAllocations, portfolios, setStoredPlannedForecastExpenses]);
+
+    // Expenses saved before the Forecast followed the goals (older version, restored backup).
+    useEffect(() => {
+        if (storedPlannedForecastExpenses === null) return;
+        const aligned = alignForecastWithGoals(storedPlannedForecastExpenses, ynabGoals);
+        if (aligned !== storedPlannedForecastExpenses) setStoredPlannedForecastExpenses(aligned);
+    }, [storedPlannedForecastExpenses, ynabGoals, setStoredPlannedForecastExpenses]);
 
     // Rebuild from the stored YNAB goals — the enriched copy behind the YNAB
     // Goals view, holding the reviewed targets (parsed, YNAB-native or manually
@@ -1097,7 +1130,64 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         pacPlans,
         pacExecutions,
         securityBufferSettings: storedSecurityBufferSettings,
+        wealthPlanSettings: storedWealthPlan,
     });
+
+    // What this device knows of the copy on Azure; the ref too, for a check
+    // running before the next render.
+    const noteAzureCopy = (patch: Partial<AzureConfig>) => {
+        azureConfigRef.current = { ...azureConfigRef.current, ...patch };
+        setAzureConfig(prev => ({ ...prev, ...patch }));
+    };
+
+    const uploadBackup = async (data: BackupData) => {
+        const config = azureConfigRef.current;
+        const payload: SyncPayload = { syncVersion: 1, syncTimestamp: new Date().toISOString(), ...data };
+        const encrypted = await encrypt(JSON.stringify(payload), config.passphrase);
+        const modified = await uploadToAzure(config.sasUrl, encrypted) ?? (await readAzureCopy(config.sasUrl)).modified;
+        noteAzureCopy({ lastSync: new Date().toISOString(), knownCopy: modified ?? undefined, syncedHash: await backupFingerprint(data) });
+        return encrypted.byteLength;
+    };
+
+    /**
+     * Another device has written a newer copy: one of the two has to go, and
+     * only the user knows which. Asked once at a time: whoever else is waiting
+     * to upload gets the same answer. Anything but a choice leaves both alone.
+     */
+    const newerCopyQuestion = useRef<Promise<'restored' | 'replace' | 'unanswered'> | null>(null);
+    const askAboutNewerCopy = (modified: string | null, data: BackupData) => {
+        newerCopyQuestion.current ??= (async () => {
+            const { syncedHash } = azureConfigRef.current;
+            const unsynced = !isEmptyBackup(data) && syncedHash !== undefined && syncedHash !== await backupFingerprint(data);
+            const result = await Swal.fire({
+                title: 'Remote data is more recent',
+                text: `Another device updated the copy on Azure${modified ? ` on ${new Date(modified).toLocaleString('en-GB')}` : ''}. `
+                    + (unsynced ? 'This device also has changes that are not there: restoring drops them, keeping them replaces the newer copy.' : 'Restore it here, or replace it with the data of this device?'),
+                icon: unsynced ? 'warning' : 'question',
+                showCancelButton: true, allowOutsideClick: false, allowEscapeKey: false,
+                confirmButtonText: 'Restore from Azure', cancelButtonText: 'Replace with this device',
+            });
+            if (result.isConfirmed) {
+                const restored = await restoreFromAzure();
+                if (!restored.ok) void Swal.fire({ title: 'Error', text: restored.error, icon: 'error' });
+                return restored.ok ? 'restored' as const : 'unanswered' as const;
+            }
+            return result.dismiss === Swal.DismissReason.cancel ? 'replace' as const : 'unanswered' as const;
+        })().finally(() => { newerCopyQuestion.current = null; });
+        return newerCopyQuestion.current;
+    };
+
+    /** Uploads, unless the copy there is newer and the user does not want it replaced. */
+    const syncIfNotNewer = async (data: BackupData, opts: { evenIfSame?: boolean } = {}): Promise<'uploaded' | 'same' | 'restored' | 'unanswered'> => {
+        const remote = await readAzureCopy(azureConfigRef.current.sasUrl);
+        const state = azureCopyState(remote, azureConfigRef.current);
+        if (state === 'newer') {
+            const answer = await askAboutNewerCopy(remote.modified, data);
+            if (answer !== 'replace') return answer;
+        } else if (state === 'known' && !opts.evenIfSame && azureConfigRef.current.syncedHash === await backupFingerprint(data)) return 'same';
+        await uploadBackup(data);
+        return 'uploaded';
+    };
 
     // Debounced Azure sync: fires 3s after any portfolio data change
     // azureConfig intentionally excluded from deps to avoid loop when lastSync updates
@@ -1108,24 +1198,22 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
 
         syncDebounceRef.current = setTimeout(async () => {
-            if (Date.now() - lastRestoreRef.current < 5000) return;
-
-            const payload: SyncPayload = {
-                syncVersion: 1,
-                syncTimestamp: new Date().toISOString(),
-                ...currentBackupData(),
-            };
+            const data = currentBackupData();
+            // Just restored: what is here now is what the copy holds.
+            if (Date.now() - lastRestoreRef.current < 5000) {
+                noteAzureCopy({ syncedHash: await backupFingerprint(data) });
+                return;
+            }
+            if (isEmptyBackup(data)) return;
             try {
                 setAzureSyncing(true);
-                const encrypted = await encrypt(JSON.stringify(payload), config.passphrase);
-                await uploadToAzure(config.sasUrl, encrypted);
-                setAzureConfig(prev => ({ ...prev, lastSync: new Date().toISOString() }));
+                await syncIfNotNewer(data);
             } catch (e) {
                 const error = e instanceof Error ? e : new Error(String(e));
                 console.error(`[Azure Sync] Error at ${new Date().toISOString()}:`, {
                     message: error.message,
                     stack: error.stack,
-                    payloadSize: JSON.stringify(payload).length,
+                    payloadSize: JSON.stringify(data).length,
                 });
             } finally {
                 setAzureSyncing(false);
@@ -1135,59 +1223,30 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return () => { if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current); };
     }, [transactions, assetSettings, portfolios, brokers, marketData,
         storedAssetAllocationSettings, macroAllocations, goalAllocations, goals, aggregateExcludedTickers, goalModeTargets, goalFlowPortfolioStates, ynabMappings, ynabFundingSettings, ynabAccountMappings,
-        ynabGoals, ynabGoalAllocations, ynabMacroMappings, ynabBudgetOwners, ynabTrackingConfig, ynabWriteLog, ynabGoalQuotes, operations, ynabConfig?.goalsGroupId, ynabConfig?.goalsGroupName, ynabConfig?.lastGoalsSyncAt, virtualBonds, freeCommissionPeriods, storedPlannedForecastExpenses, assetScope, people, pacPlans, pacExecutions, storedSecurityBufferSettings]);
+        ynabGoals, ynabGoalAllocations, ynabMacroMappings, ynabBudgetOwners, ynabTrackingConfig, ynabWriteLog, ynabGoalQuotes, operations, ynabConfig?.goalsGroupId, ynabConfig?.goalsGroupName, ynabConfig?.lastGoalsSyncAt, virtualBonds, freeCommissionPeriods, storedPlannedForecastExpenses, assetScope, people, pacPlans, pacExecutions, storedSecurityBufferSettings, storedWealthPlan]);
 
-    // On mount: check if Azure has newer data and offer restore
-    useEffect(() => {
+    // On opening, and on coming back to a page left open (a phone keeps it for
+    // days): has another device written a newer copy? The sync above then finds
+    // the same question already open, and waits for its answer.
+    const checkNewerCopy = async () => {
         const config = azureConfigRef.current;
         if (!config.enabled || !config.sasUrl || !config.passphrase) return;
-
-        (async () => {
-            try {
-                const buffer = await downloadFromAzure(config.sasUrl);
-                if (!buffer) {
-                    // Primo avvio con Azure configurato: blob non esiste ancora, inizializza
-                    const initPayload: SyncPayload = {
-                        syncVersion: 1,
-                        syncTimestamp: new Date().toISOString(),
-                        ...currentBackupData(),
-                    };
-                    const encrypted = await encrypt(JSON.stringify(initPayload), config.passphrase);
-                    await uploadToAzure(config.sasUrl, encrypted);
-                    setAzureConfig(prev => ({ ...prev, lastSync: initPayload.syncTimestamp }));
-                    return;
-                }
-
-                const decrypted = await decrypt(buffer, config.passphrase);
-                const payload: SyncPayload = JSON.parse(decrypted);
-
-                const remoteTime = new Date(payload.syncTimestamp).getTime();
-                const localTime = config.lastSync ? new Date(config.lastSync).getTime() : 0;
-
-                if (remoteTime > localTime) {
-                    const result = await Swal.fire({
-                        title: 'Remote data is more recent',
-                        text: `Azure contains data updated at ${new Date(payload.syncTimestamp).toLocaleString('en-GB')}. Restore it?`,
-                        icon: 'question',
-                        showCancelButton: true,
-                        confirmButtonText: 'Restore from Azure',
-                        cancelButtonText: 'Keep local',
-                    });
-                    if (result.isConfirmed) {
-                        lastRestoreRef.current = Date.now();
-                        await importData(payload);
-                        setAzureConfig(prev => ({ ...prev, lastSync: payload.syncTimestamp }));
-                    }
-                }
-            } catch (e) {
-                const error = e instanceof Error ? e : new Error(String(e));
-                console.error(`[Azure Startup Sync] Error at ${new Date().toISOString()}:`, {
-                    message: error.message,
-                    stack: error.stack,
-                });
-            }
-        })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+        try {
+            const remote = await readAzureCopy(config.sasUrl);
+            if (azureCopyState(remote, azureConfigRef.current) !== 'newer') return;
+            const data = currentBackupData();
+            if (await askAboutNewerCopy(remote.modified, data) === 'replace' && !isEmptyBackup(data)) await uploadBackup(data);
+        } catch (e) {
+            console.error(`[Azure Startup Sync] Error at ${new Date().toISOString()}:`, { message: e instanceof Error ? e.message : String(e) });
+        }
+    };
+    const checkNewerCopyRef = useRef(checkNewerCopy);
+    useEffect(() => { checkNewerCopyRef.current = checkNewerCopy; });
+    useEffect(() => {
+        void checkNewerCopyRef.current();
+        const onVisible = () => { if (document.visibilityState === 'visible') void checkNewerCopyRef.current(); };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => document.removeEventListener('visibilitychange', onVisible);
     }, []);
 
     const updateMarketData = (ticker: string, price: number, lastUpdated: string, extra?: { spreadPercent?: number | null; volatility?: number | null; indexationCoefficient?: number | null }) => {
@@ -1741,6 +1800,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setGoals([]);
         setPriceHistory({});
         setVirtualBonds([]);
+        // Placements name the portfolios just deleted.
+        updateWealthPlan(prev => ({ ...prev, placements: {} }));
     };
 
     const refreshPrices = async () => {
@@ -2711,6 +2772,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             // Target taken from YNAB's own goal fields (no "15000€ by 2029-06" in
             // the category name or note) — the case the forecast used to miss.
             { id: 'yg-wedding', ynabBudgetId: 'mock-budget-id', name: 'Wedding', targetAmount: 15000, targetDate: '2029-06-30', cashCoverage: 3000, ynabMonthlyFunding: 250, ynabActivityThisMonth: 250, goalType: 'TBD', targetSource: 'ynab-goal', lastSyncedAt: timestamp },
+            // Created in the tool: no YNAB category behind it.
+            makeToolGoal({ id: 'wg-cabin', name: 'Lake Cabin', amount: 45000, targetDate: `${new Date().getFullYear() + 13}-06-01` }, timestamp),
         ]);
         setYnabGoalAllocations([
             { id: 'yga-1', portfolioId: pIdSafe, ynabGoalId: 'yg-house', amount: 12000, createdAt: timestamp, updatedAt: timestamp },
@@ -2842,6 +2905,18 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             roles: { [pIdMain]: 'growth', [pIdSafe]: 'emergency', [pIdLadder]: 'goal' },
         });
 
+        // Goal Pyramid: portfolios place their holdings by role; the free cash
+        // and the portfolios with no role stay in the tray, to place by hand.
+        setStoredWealthPlan({
+            ...DEFAULT_WEALTH_PLAN_SETTINGS,
+            goalMeta: {
+                'yg-house': { priority: 'essential', why: 'A place of our own' },
+                'yg-wedding': { priority: 'essential', flexYears: 1 },
+                'yg-sabbatical': { priority: 'enhancement', why: 'Time to study' },
+                'wg-cabin': { priority: 'enhancement', flexYears: 2, why: 'Summers outdoors' },
+            },
+        });
+
         // 8h. Asset scope: start from everything included.
         setAssetScope({ includeFamily: true, includeIlliquid: true, excludedPersonIds: [] });
 
@@ -2903,6 +2978,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 pacPlans: setPacPlans,
                 pacExecutions: setPacExecutions,
                 securityBufferSettings: setSecurityBufferSettings,
+                wealthPlanSettings: setStoredWealthPlan,
             };
             for (const [field, key, value] of backupStorageEntries(parsed)) {
                 persist(key, value);
@@ -2937,15 +3013,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             // NOTE: priceHistory is intentionally NOT in the payload — it can grow
             // to megabytes and would be re-uploaded on every debounced sync. It is
             // local-only, with its own export/import JSON in Settings.
-            const payload: SyncPayload = {
-                syncVersion: 1, syncTimestamp: new Date().toISOString(),
-                ...currentBackupData(),
-            };
-            const payloadJson = JSON.stringify(payload);
-            const encrypted = await encrypt(payloadJson, config.passphrase);
-            await uploadToAzure(config.sasUrl, encrypted);
-            setAzureConfig(prev => ({ ...prev, lastSync: new Date().toISOString() }));
-            console.log(`[Azure Sync] Success: uploaded ${encrypted.byteLength} bytes at ${new Date().toISOString()}`);
+            const done = await syncIfNotNewer(currentBackupData(), { evenIfSame: true });
+            if (done !== 'uploaded') return { ok: false, error: done === 'restored' ? 'Nothing uploaded: the newer copy on Azure has been restored here.' : 'Nothing uploaded: the copy on Azure is more recent.' };
             return { ok: true };
         } catch (e) {
             const error = e instanceof Error ? e : new Error(String(e));
@@ -2967,13 +3036,14 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!config.sasUrl || !config.passphrase) return { ok: false, error: 'Azure not configured' };
         try {
             setAzureSyncing(true);
-            const buffer = await downloadFromAzure(config.sasUrl);
-            if (!buffer) return { ok: false, error: 'No data found on Azure' };
+            const copy = await downloadFromAzure(config.sasUrl);
+            if (!copy) return { ok: false, error: 'No data found on Azure' };
+            const { buffer } = copy;
             const decrypted = await decrypt(buffer, config.passphrase);
             const payload: SyncPayload = JSON.parse(decrypted);
             lastRestoreRef.current = Date.now();
-            await importData(payload);
-            setAzureConfig(prev => ({ ...prev, lastSync: payload.syncTimestamp }));
+            if (!await importData(payload)) return { ok: false, error: 'The Azure copy is not a valid backup: nothing was changed.' };
+            noteAzureCopy({ lastSync: payload.syncTimestamp, knownCopy: copy.modified ?? undefined, syncedHash: undefined });
             console.log(`[Azure Restore] Success: restored ${buffer.byteLength} bytes at ${new Date().toISOString()}`);
             return { ok: true };
         } catch (e) {
@@ -3125,8 +3195,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const ensureCategoryGoal = (categoryId: string): YnabGoal | null => {
         const existing = ynabGoals.find(g => g.id === categoryId);
         if (existing) {
-            if (existing.archived) setYnabGoals(prev => prev.map(g => g.id === categoryId ? { ...g, archived: false } : g));
-            return existing.archived ? { ...existing, archived: false } : existing;
+            if (existing.archived) setYnabGoals(prev => prev.map(g => g.id === categoryId ? reopenGoal(g) : g));
+            return existing.archived ? reopenGoal(existing) : existing;
         }
         const category = ynabCategories.find(c => c.id === categoryId);
         if (!category) return null;
@@ -3135,12 +3205,68 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return goal;
     };
 
+    // Every change to a goal's name, amount or date goes through here, so the
+    // Forecast's planned expenses follow it. While they were never seeded
+    // (null) the auto-seed above takes care of them.
+    const changeGoals = (update: (prev: YnabGoal[]) => YnabGoal[]) => {
+        setYnabGoals(update);
+        setStoredPlannedForecastExpenses(prev => prev && followGoalsInForecast(prev, ynabGoals, update(ynabGoals), ynabGoalAllocations, portfolios));
+    };
+
+    const saveToolGoal: PortfolioContextType['saveToolGoal'] = input => {
+        const id = input.id ?? `tg-${crypto.randomUUID()}`;
+        const fresh = makeToolGoal({ ...input, id });
+        changeGoals(prev => prev.some(g => g.id === id)
+            ? prev.map(g => {
+                if (g.id !== id) return g;
+                const next: YnabGoal = { ...g, name: input.name, targetAmount: input.amount };
+                if (input.targetDate) next.targetDate = input.targetDate; else delete next.targetDate;
+                return next;
+            })
+            : [...prev, fresh]);
+        return id;
+    };
+
+    const markGoalPaid: PortfolioContextType['markGoalPaid'] = (goalId, paidAt) => {
+        const expense = storedPlannedForecastExpenses?.find(e => e.ynabGoalId === goalId);
+        changeGoals(prev => prev.map(g => g.id === goalId ? payGoal(g, ynabGoalAllocations, paidAt, expense) : g));
+        setYnabGoalAllocations(prev => prev.filter(a => a.ynabGoalId !== goalId));
+    };
+
+    const reopenPaidGoal = (goalId: string) => {
+        const goal = ynabGoals.find(g => g.id === goalId);
+        if (!goal) return;
+        const { allocations, expense } = undoPayment(goal);
+        const back = allocations.filter(a => portfolios.some(p => p.id === a.portfolioId));
+        changeGoals(prev => prev.map(g => g.id === goalId ? undoPayment(g).goal : g));
+        setYnabGoalAllocations(prev => [...prev, ...back.filter(a => !prev.some(x => x.id === a.id))]);
+        // The choices made on it in the Forecast come back too.
+        if (expense) setStoredPlannedForecastExpenses(prev => prev && prev.map(e => e.ynabGoalId === goalId ? expense : e));
+    };
+
+    const linkToolGoal: PortfolioContextType['linkToolGoal'] = (goalId, categoryId) => {
+        const category = ynabCategories.find(c => c.id === categoryId);
+        const own = ynabGoals.find(g => g.id === categoryId);
+        if (!own && !category) return false;
+        // A category of the capex group belongs to it, as if the sync had read it.
+        const read = category && goalFromCategory(category);
+        if (read && category.groupId === ynabConfig?.goalsGroupId) delete read.origin;
+        const linked = linkGoalToCategory({
+            goals: ynabGoals, allocations: ynabGoalAllocations, expenses: storedPlannedForecastExpenses, goalMeta: wealthPlanSettings.goalMeta,
+        }, goalId, own ?? read!);
+        setYnabGoals(linked.goals);
+        setYnabGoalAllocations(linked.allocations);
+        setStoredPlannedForecastExpenses(linked.expenses);
+        updateWealthPlan(prev => ({ ...prev, goalMeta: linked.goalMeta }));
+        return true;
+    };
+
     const setCategoryGoalTarget = (categoryId: string, target: { amount?: number | null; date?: string | null }) => {
         const category = ynabCategories.find(c => c.id === categoryId);
-        setYnabGoals(prev => {
+        changeGoals(prev => {
             const current = prev.find(g => g.id === categoryId) ?? (category ? goalFromCategory(category) : null);
             if (!current) return prev;
-            const next: YnabGoal = { ...current, targetSource: 'manual-override', archived: false };
+            const next: YnabGoal = { ...reopenGoal(current), targetSource: 'manual-override' };
             if ('amount' in target) {
                 if (target.amount && target.amount > 0) next.targetAmount = target.amount;
                 else delete next.targetAmount;
@@ -3161,18 +3287,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const next: YnabGoal = { ...g };
             if (cycle && cycle.years > 0) next.cycle = cycle; else delete next.cycle;
             return next;
-        }));
-    };
-
-    const renewYnabGoalCycle = (goalId: string) => {
-        setYnabGoals(prev => prev.map(g => {
-            if (g.id !== goalId) return g;
-            const renewed = nextCycle(g);
-            if (!renewed) return g;
-            return {
-                ...g, targetSource: 'manual-override', targetDate: renewed.targetDate, cycle: renewed.cycle,
-                ...(renewed.targetAmount ? { targetAmount: renewed.targetAmount } : {}),
-            };
         }));
     };
 
@@ -3835,8 +3949,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setYnabMappings([]);
         setYnabAccountMappings({});
         setYnabTrackingConfig(EMPTY_YNAB_TRACKING_CONFIG);
-        setYnabGoals([]);
-        setYnabGoalAllocations([]);
+        // Goals created here never came from YNAB: they stay, with their investments.
+        const kept = ynabGoals.filter(isToolGoal);
+        setYnabGoals(kept);
+        setYnabGoalAllocations(prev => prev.filter(a => kept.some(g => g.id === a.ynabGoalId)));
         setStoredYnabSpendingHistory({});
         setYnabMacroMappings({ groups: {}, categories: {} });
     };
@@ -3933,7 +4049,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             allocations: ynabGoalAllocations,
             now,
         });
-        setYnabGoals(nextGoals);
+        changeGoals(() => nextGoals);
         setYnabConfigState(prev => prev ? { ...prev, lastGoalsSyncAt: now } : prev);
         return { ok: true as const, report, goals: nextGoals };
     };
@@ -3948,7 +4064,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (goalHeldUnits(ynabGoalQuotes, ynabGoalId) > 1e-9) {
             return { ok: false as const, error: 'This capex still holds investments in its YNAB account. Move them with Reassign (YNAB Writeback page) before deleting it.' };
         }
-        setYnabGoals(prev => prev.filter(g => g.id !== ynabGoalId));
+        changeGoals(prev => prev.filter(g => g.id !== ynabGoalId));
+        if (wealthPlanSettings.goalMeta[ynabGoalId]) updateWealthPlan(prev => {
+            const goalMeta = { ...prev.goalMeta };
+            delete goalMeta[ynabGoalId];
+            return { ...prev, goalMeta };
+        });
         return { ok: true as const };
     };
 
@@ -4260,7 +4381,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ensureCategoryGoal,
         setCategoryGoalTarget,
         setYnabGoalCycle,
-        renewYnabGoalCycle,
         ynabFundingSettings,
         setYnabFundingSettings,
         registerYnabFundingOrders,
@@ -4352,6 +4472,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         pacExecutions,
         securityBufferSettings,
         setSecurityBufferSettings,
+        wealthPlanSettings,
+        updateWealthPlan,
+        saveToolGoal,
+        linkToolGoal,
+        markGoalPaid,
+        reopenPaidGoal,
         addPacPlan,
         updatePacPlan,
         deletePacPlan,

@@ -9,6 +9,7 @@ import {
     BACKUP_VERSION,
     backupStorageEntries,
     buildBackupData,
+    isEmptyBackup,
     parseBackupData,
     type BackupData,
 } from '../src/utils/backupPayload';
@@ -47,7 +48,10 @@ const makeState = (tag: string): BackupData => ({
     ynabMappings: [{ categoryId: `cat-${tag}`, target: { kind: 'portfolio', id: 'p1' } }],
     ynabFundingSettings: { ...DEFAULT_YNAB_FUNDING_SETTINGS },
     ynabAccountMappings: { b1: { budgetId: 'budget-1', accountId: `acc-${tag}` } },
-    ynabGoals: [{ id: `yg-${tag}`, name: 'House' }],
+    ynabGoals: [
+        { id: `yg-${tag}`, name: 'House', archived: true, paidAt: '2026-04-01', releasedAllocations: [{ id: 'ya-0', portfolioId: 'p1', ynabGoalId: `yg-${tag}`, amount: 5 }], releasedExpense: { id: 'x', enabled: false } },
+        { id: `tg-${tag}`, name: 'Boat', origin: 'tool', cycle: { years: 5 }, lastPayment: { paidAt: '2026-04-01', targetSource: 'parsed-name', cycle: { years: 5 }, allocations: [] } },
+    ],
     ynabGoalAllocations: [{ id: `ya-${tag}`, portfolioId: 'p1', ynabGoalId: `yg-${tag}`, amount: 1000 }],
     ynabMacroMappings: { groups: { [`grp-${tag}`]: 'Essentials' }, categories: { [`cat-${tag}`]: 'Leisure' } },
     ynabBudgetOwners: { 'budget-1': `person-${tag}` },
@@ -69,6 +73,10 @@ const makeState = (tag: string): BackupData => ({
     pacPlans: [{ id: `pac-${tag}`, ticker: 'VWCE', amount: 200 }],
     pacExecutions: [{ id: `pe-${tag}`, planId: `pac-${tag}`, dueDate: '2026-05-01', status: 'done' }],
     securityBufferSettings: { birthYear: tag === 'A' ? 1980 : 1990, riskFreePct: 2, riskFreeDate: '2026-03-01', minPct: 10, pyramidCredit: 0.5, roles: { p1: 'growth' } },
+    wealthPlanSettings: {
+        horizonYears: tag === 'A' ? 7 : 5, returns: { protection: 0, security: 2, growth: 4 },
+        placements: { 'p1:VWCE': 'growth' }, goalMeta: { g1: { priority: 'essential' } },
+    },
 } as unknown as BackupData);
 
 // The JSON file exactly as the app writes it (TargetSettings.handleBackup).
@@ -125,6 +133,14 @@ const LOCAL_ONLY = new Set([
     'portfolio_risk_free_rate',           // per-device view preference
     'portfolio_broker_reserve_allocated_cash', // per-device view preference
     'portfolio_relocation_queue',         // Capital Allocation draft, rebuilt in a click
+    'portfolio_sle_config',               // this device's local encryption
+    'portfolio_group_ratio_migrated_v2',  // this device's migration flag
+    'portfolio_ecb_deposit_rates',        // cache, downloaded again
+    'portfolio_active_update_job',        // running price update
+    'portfolio_global_rebalancing_v1',    // legacy, removed on sight
+    'home.assetClassTotals.includeCash',  // per-device view preference
+    'ynab_mapping_view',                  // per-device view preference
+    'dashboard_rebalance_mode_v1',        // per-device view preference
 ]);
 const sourceFiles = (dir: string): string[] => readdirSync(dir).flatMap(name => {
     const p = join(dir, name);
@@ -134,10 +150,30 @@ const persistedKeys = new Set<string>();
 for (const file of sourceFiles('src')) {
     for (const m of readFileSync(file, 'utf8').matchAll(/useLocalStorage<[^()]*?>\(\s*'([^']+)'/g)) persistedKeys.add(m[1]);
 }
+// Written without the hook, or through a constant holding the key.
+const otherKeys = new Set<string>();
+for (const file of sourceFiles('src')) {
+    const text = readFileSync(file, 'utf8');
+    const constants = new Map([...text.matchAll(/const (\w+)(?:: string)? = '([^']+)'/g)].map(m => [m[1], m[2]]));
+    for (const m of text.matchAll(/(?:useLocalStorage(?:<[^()]*?>)?|(?:local|session)Storage\.(?:setItem|removeItem|getItem))\(\s*(?:'([^']+)'|([A-Z_]+)\b)/g)) {
+        const key = m[1] ?? constants.get(m[2]);
+        if (key) otherKeys.add(key);
+    }
+}
 const backedUp = new Set<string>(Object.values(BACKUP_STORAGE_KEYS));
 check('found the persisted states in the source', persistedKeys.size > 30, true);
 check('every persisted state is backed up or listed as local-only',
     [...persistedKeys].filter(k => !backedUp.has(k) && !LOCAL_ONLY.has(k)), []);
+check('nor does a key written by hand escape the list', [...otherKeys].filter(k => !backedUp.has(k) && !LOCAL_ONLY.has(k)), []);
+// BackupData's fields are optional, so a state left out of the snapshot, or of
+// what triggers the automatic sync, would compile: read it off the source.
+const context = readFileSync('src/context/PortfolioContext.tsx', 'utf8');
+const snapshot = context.split('const currentBackupData = ')[1].split('\n    });')[0];
+const trigger = context.split('syncDebounceRef.current = setTimeout')[1].split('}, [')[1].split(']);')[0].split(',').map(x => x.trim());
+const variableOf = (field: string) => snapshot.match(new RegExp(`\\b${field}: ([\\w.?]+)`))?.[1] ?? (new RegExp(`\\b${field}\\b`).test(snapshot) ? field : undefined);
+const synced = [...Object.keys(BACKUP_STORAGE_KEYS), 'ynabGoalsGroupId', 'ynabGoalsGroupName', 'ynabLastGoalsSyncAt'];
+check('every field is in the snapshot of the state', synced.filter(f => !variableOf(f)), []);
+check('a change to any of them starts the Azure sync', synced.filter(f => !trigger.includes(variableOf(f) ?? '')), []);
 check('every backed-up key is a real persisted state',
     [...backedUp].filter(k => !persistedKeys.has(k)), []);
 
@@ -182,6 +218,9 @@ restore(inUse, jsonFile(B));
 check('every field now holds the backup\'s value',
     stored.filter(f => JSON.stringify(read(inUse, f)) !== JSON.stringify((B as unknown as Record<string, unknown>)[f])), []);
 
+check('an empty tool is recognised, one with data is not',
+    [isEmptyBackup({ ...A, transactions: [], portfolios: [], brokers: [], ynabGoals: [] }), isEmptyBackup(A), isEmptyBackup({ ...A, transactions: [] })], [true, false, false]);
+
 // Empty lists in the backup are real values: they do empty the tool.
 const emptied = storeFrom(A);
 restore(emptied, jsonFile({ ...B, virtualBonds: [], ynabWriteLog: [], plannedForecastExpenses: null }));
@@ -197,7 +236,7 @@ const oldInto = storeFrom(A);
 const parsedV6 = restore(oldInto, v6File(B));
 for (const f of V6_FIELDS) check(`v6 field ${f} is restored`, read(oldInto, f), (B as unknown as Record<string, unknown>)[f]);
 const notInV6 = stored.filter(f => !(V6_FIELDS as readonly string[]).includes(f));
-check('the v6 file leaves 16 fields to the tool', notInV6.length, 16);
+check('the v6 file leaves 17 fields to the tool', notInV6.length, 17);
 for (const f of notInV6) check(`${f} keeps the local value`, read(oldInto, f), (A as unknown as Record<string, unknown>)[f]);
 check('the local YNAB goals group is kept', [parsedV6.ynabGoalsGroupId, parsedV6.ynabGoalsGroupName], [undefined, undefined]);
 

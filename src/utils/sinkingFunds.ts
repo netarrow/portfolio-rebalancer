@@ -76,16 +76,19 @@ export const sinkingFundStatus = (goal: YnabGoal, covered: number, today: string
 
 /**
  * The fund after its purchase: the next date, the price it will have by then,
- * and a cycle that starts where the last one ended. Null without a date.
+ * and a cycle that starts where the last one ended. With the day it was paid,
+ * everything counts from there: paid early or late, the next one is due N years
+ * after the purchase. Null without a date.
  */
-export const nextCycle = (goal: Pick<YnabGoal, 'targetAmount' | 'targetDate' | 'cycle'>): { targetAmount?: number; targetDate: string; cycle: SinkingCycle } | null => {
-    if (!validCycle(goal.cycle) || !goal.targetDate) return null;
+export const nextCycle = (goal: Pick<YnabGoal, 'targetAmount' | 'targetDate' | 'cycle'>, paidAt?: string): { targetAmount?: number; targetDate: string; cycle: SinkingCycle } | null => {
+    const from = (paidAt ?? goal.targetDate)?.slice(0, 10);
+    if (!validCycle(goal.cycle) || !from) return null;
     const { years, inflationPercent } = goal.cycle;
     const growth = Math.pow(1 + (inflationPercent ?? 0) / 100, years);
     return {
         targetAmount: goal.targetAmount ? Math.round(goal.targetAmount * growth) : undefined,
-        targetDate: addYears(goal.targetDate, years),
-        cycle: { ...goal.cycle, startDate: goal.targetDate.slice(0, 10) },
+        targetDate: addYears(from, years),
+        cycle: { ...goal.cycle, startDate: from },
     };
 };
 

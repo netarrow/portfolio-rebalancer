@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import type { PriceSource, Transaction } from '../../types';
+import { isToolGoal } from '../../utils/toolGoals';
 import { fetchBondProposals } from '../../services/bondProposals';
 import { bondSearchWindow, defaultBondSearch, filterBonds } from '../../utils/bondSearch';
 import { buildCashInvestOrders } from '../../utils/operationsQueue';
@@ -61,7 +62,9 @@ const NO_BOOST: Record<NoBoostReason, string> = {
  * and nothing is recorded before that.
  */
 const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }) => {
-    const { portfolios, brokers, scopedBrokers, scopedTransactions, effectiveAssetSettings, marketData } = usePortfolio();
+    const { portfolios, brokers, scopedBrokers, scopedTransactions, effectiveAssetSettings, marketData, ynabGoals } = usePortfolio();
+    // Goals created in the tool have no category: no YNAB step for them.
+    const inYnab = (c: CapexPlan) => !ynabGoals.some(g => g.id === c.goalId && isToolGoal(g));
     const [total, setTotal] = useState<string>();
     const [protection, setProtection] = useState<string>();
     const [capexText, setCapexText] = useState<Record<string, string>>({});
@@ -145,7 +148,7 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
     };
 
     const copyYnab = async () => {
-        await navigator.clipboard.writeText(plan.capex.map(ynabSteps).join('\n'));
+        await navigator.clipboard.writeText(plan.capex.filter(inYnab).map(ynabSteps).join('\n'));
         setCopied(true);
     };
 
@@ -228,11 +231,11 @@ const InvestmentPlanModal: React.FC<Props> = ({ data, stale, onReview, onClose }
                                     )}
                                     {c.toSearch > 0 && bond && !c.portfolioId && <p className="ipm-warn">No portfolio has the goal role: choose where the bond goes.</p>}
                                     {bond && c.toSearch > 0 && bond.maturityDate > c.date && <p className="ipm-warn">⚠ It matures after the capex.</p>}
-                                    <p className="ipm-ynab">{ynabSteps(c)}</p>
+                                    {inYnab(c) && <p className="ipm-ynab">{ynabSteps(c)}</p>}
                                 </div>
                             );
                         })}
-                        <button type="button" className="btn btn-sm" onClick={() => void copyYnab()}>{copied ? 'Copied' : 'Copy the YNAB steps'}</button>
+                        {plan.capex.some(inYnab) && <button type="button" className="btn btn-sm" onClick={() => void copyYnab()}>{copied ? 'Copied' : 'Copy the YNAB steps'}</button>}
                     </section>
                 )}
 

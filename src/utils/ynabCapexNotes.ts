@@ -42,7 +42,7 @@ const goalPrb = (g: YnabGoal): PrbLine => ({ amount: g.targetAmount ?? null, dat
 const hasTarget = (g: YnabGoal) => g.targetAmount != null || !!g.targetDate;
 
 /** Capex of the goals group, still active. */
-const candidates = (goals: YnabGoal[]) => goals.filter(g => !g.archived && g.origin !== 'category');
+const candidates = (goals: YnabGoal[]) => goals.filter(g => !g.archived && g.origin !== 'category' && g.origin !== 'tool');
 
 /** What the stored notes and names say is out of date: no reading of YNAB needed. */
 export const capexNotesOutOfDate = (goals: YnabGoal[], tagOf: (goalId: string) => boolean): YnabGoal[] =>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import { buildTrackingPlan, type TrackingAccountRef, type TrackingPlan } from '../../utils/ynabTrackingPlan';
+import { isToolGoal } from '../../utils/toolGoals';
 import { currentTaxLines } from '../../utils/ynabWriteBack';
 
 export type TrackingAccount = TrackingAccountRef & { transferPayeeId?: string };
@@ -62,14 +63,21 @@ export function useTrackingPlan(autoLoad = true) {
         Object.entries(ynabAccountMappings).filter(([, m]) => m.budgetId === ynabConfig?.budgetId),
     ), [ynabAccountMappings, ynabConfig?.budgetId]);
 
+    // Goals created here have no YNAB category: what is invested for them stays
+    // on its portfolio's account, and no account is ever made for them.
+    const { goals, allocations } = useMemo(() => {
+        const own = new Set(ynabGoals.filter(isToolGoal).map(g => g.id));
+        return { goals: ynabGoals.filter(g => !own.has(g.id)), allocations: ynabGoalAllocations.filter(a => !own.has(a.ynabGoalId)) };
+    }, [ynabGoals, ynabGoalAllocations]);
+
     const plan: TrackingPlan = useMemo(() => buildTrackingPlan({
         portfolios,
         transactions,
         brokers,
         assetSettings: effectiveAssetSettings,
         marketData,
-        goals: ynabGoals,
-        allocations: ynabGoalAllocations,
+        goals,
+        allocations,
         virtualBonds,
         liquidityMappings,
         config: ynabTrackingConfig,
@@ -78,7 +86,7 @@ export function useTrackingPlan(autoLoad = true) {
         migratedBrokerIds: ynabMigratedBrokerIds,
         goalQuotes: ynabGoalQuotes,
         taxLineAmounts,
-    }), [portfolios, transactions, brokers, effectiveAssetSettings, marketData, ynabGoals, ynabGoalAllocations,
+    }), [portfolios, transactions, brokers, effectiveAssetSettings, marketData, goals, allocations,
         virtualBonds, liquidityMappings, ynabTrackingConfig, accounts, ynabConfig?.budgetId, ynabMigratedBrokerIds, ynabGoalQuotes, taxLineAmounts]);
 
     return { plan, accounts, loadAccounts, loading, error, loadedAt, liquidityMappings };

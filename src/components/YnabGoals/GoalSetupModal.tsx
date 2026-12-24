@@ -2,10 +2,13 @@ import React, { useState } from 'react';
 import Swal from 'sweetalert2';
 import { usePortfolio } from '../../context/PortfolioContext';
 import type { YnabGoalAllocation } from '../../types';
+import LinkToYnab from '../WealthPlan/LinkToYnab';
+import { confirmGoalPaid } from './confirmGoalPaid';
 import AllocationModal from './AllocationModal';
 import { formatCurrency, formatCurrencyExact, formatTargetDate, type GoalRow } from './goalRows';
+import { isToolGoal } from '../../utils/toolGoals';
 import { parsePrbLine } from '../../utils/ynabGoalParser';
-import { nextCycle, sinkingFundStatus } from '../../utils/sinkingFunds';
+import { sinkingFundStatus } from '../../utils/sinkingFunds';
 
 interface Props {
     row: GoalRow;
@@ -21,7 +24,7 @@ interface Props {
 // Setup of one YNAB goal: its figures, its monthly funding and the
 // investments covering it — everything the goals list leaves out.
 const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned, allocationLabel, onClose }) => {
-    const { removeAllocation, deleteYnabGoal, setCategoryGoalTarget, setYnabGoalCycle, renewYnabGoalCycle } = usePortfolio();
+    const { removeAllocation, deleteYnabGoal, setCategoryGoalTarget, setYnabGoalCycle, markGoalPaid, reopenPaidGoal } = usePortfolio();
     const [editing, setEditing] = useState<{ allocation: YnabGoalAllocation | null } | null>(null);
     const g = row.goal;
     // The target is set here; the YNAB Writeback copies it into the note.
@@ -50,16 +53,9 @@ const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned
             ...(inflation > 0 ? { inflationPercent: Math.min(50, inflation) } : { inflationPercent: undefined }),
         });
     };
-    const handleRenew = () => {
-        const next = nextCycle(g);
-        if (!next) return;
-        Swal.fire({
-            title: 'Start the next cycle?',
-            html: `Once “${g.name}” has been paid, the fund starts again:<br/><b>${formatCurrency(next.targetAmount, currencyIso)}</b> by <b>${formatTargetDate(next.targetDate)}</b>.<br/><span style="font-size:0.85rem">The target and the date change here; what is still in the fund is kept and counts toward the next one.</span>`,
-            icon: 'question',
-            showCancelButton: true,
-            confirmButtonText: 'Start next cycle',
-        }).then(r => { if (r.isConfirmed) renewYnabGoalCycle(g.id); });
+    const pay = async () => {
+        const paidAt = await confirmGoalPaid(g, currencyIso);
+        if (paidAt) { markGoalPaid(g.id, paidAt); onClose(); }
     };
 
     const handleRemoveAllocation = (alloc: YnabGoalAllocation) => {
@@ -105,9 +101,9 @@ const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned
                     <div className="gsm-titleblock">
                         <h3 className="gsm-title">{g.name}</h3>
                         <div className="gsm-badges">
-                            <span className="badge badge-ynab">YNAB</span>
-                            {g.archived && <span className="badge badge-warn">archived</span>}
-                            {g.targetSource === 'manual-override' && <span className="badge badge-info">manual</span>}
+                            {isToolGoal(g) ? <span className="badge badge-info" title="Created in the app">in app</span> : <span className="badge badge-ynab">YNAB</span>}
+                            {g.paidAt ? <span className="badge badge-info">paid {formatTargetDate(g.paidAt)}</span> : g.archived && <span className="badge badge-warn">archived</span>}
+                            {g.targetSource === 'manual-override' && !isToolGoal(g) && <span className="badge badge-info">manual</span>}
                             {g.targetSource === 'ynab-goal' && (
                                 <span className="badge badge-info" title="Target read from YNAB's own goal fields">ynab target</span>
                             )}
@@ -183,12 +179,14 @@ const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned
                         </>
                     )}
                 </div>
-                {!g.archived && g.origin !== 'category' && !noteInLine && (g.targetAmount != null || g.targetDate) && (
+                {!g.archived && g.origin !== 'category' && !isToolGoal(g) && !noteInLine && (g.targetAmount != null || g.targetDate) && (
                     <p className="gsm-note-hint">
                         {prb ? 'The [PRB] line in the YNAB note is out of date.' : 'The YNAB note has no [PRB] line yet.'}{' '}
                         Write it from “YNAB capex categories out of date” in the Capex list: if the line is edited in YNAB, YNAB wins at the next sync.
                     </p>
                 )}
+
+                {isToolGoal(g) && <LinkToYnab goalId={g.id} name={g.name} onLinked={onClose} />}
 
                 <div className="gsm-stats">
                     <div className="gsm-stat">
@@ -245,9 +243,8 @@ const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned
                                     </span>
                                 </div>
                             )}
-                            {g.targetDate
-                                ? <button type="button" className="btn btn-sm gsm-renew" onClick={handleRenew} title="After the purchase: next date, the price by then, a new cycle">{fund.ended ? 'Cycle ended — start the next one…' : 'Purchased — start the next cycle…'}</button>
-                                : <p className="gsm-muted">Set a due date to follow the fund against its line.</p>}
+                            <p className="gsm-muted">Once paid it is emptied and starts again, for a target {g.cycle?.years} years after the payment.{!g.targetDate && ' Set a due date to follow the fund against its line.'}</p>
+                            {g.lastPayment && <p className="gsm-muted">Last paid on {formatTargetDate(g.lastPayment.paidAt)}. <button type="button" className="btn btn-sm" onClick={() => reopenPaidGoal(g.id)} title="Back to the cycle before that payment, with its investments">Undo payment</button></p>}
                         </>
                     )}
                 </section>
@@ -346,6 +343,9 @@ const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned
 
                 <div className="gsm-footer">
                     <button type="button" className="btn gsm-delete" onClick={handleDeleteGoal}>Delete capex</button>
+                    {g.paidAt
+                        ? <button type="button" className="btn" onClick={() => reopenPaidGoal(g.id)} title="Back in the plan and in the Forecast, with its investments">Not paid: reopen</button>
+                        : !g.archived && <button type="button" className="btn" onClick={() => void pay()}>{g.cycle ? 'Paid: start again…' : 'Mark as paid…'}</button>}
                     <button type="button" className="btn" onClick={onClose}>Close</button>
                 </div>
             </div>
@@ -426,7 +426,6 @@ const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned
                 .gsm-cycle { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: 0.88rem; color: var(--text-secondary); }
                 .gsm-cycle label { display: flex; align-items: center; gap: var(--space-2); }
                 .gsm-cycle input { width: 4.5rem; padding: 0.3rem 0.45rem; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-primary); color: var(--text-primary); }
-                .gsm-renew { align-self: flex-start; }
                 .gsm-funding-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: 0.88rem; }
                 .gsm-funding-label { color: var(--text-secondary); }
                 .gsm-funding-value {

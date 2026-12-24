@@ -5,6 +5,10 @@ export interface AzureConfig {
     passphrase: string;
     enabled: boolean;
     lastSync: string | null;
+    // The copy this device last uploaded or restored: its date on Azure, and the
+    // fingerprint of the data in it. See utils/azureGuard.
+    knownCopy?: string;
+    syncedHash?: string;
 }
 
 // The Azure blob carries exactly what the JSON backup carries (BackupData,
@@ -163,7 +167,8 @@ export async function decrypt(buffer: ArrayBuffer, passphrase: string): Promise<
     }
 }
 
-export async function uploadToAzure(sasUrl: string, data: ArrayBuffer): Promise<void> {
+/** Returns the date Azure gave the new copy, when it says it. */
+export async function uploadToAzure(sasUrl: string, data: ArrayBuffer): Promise<string | null> {
     try {
         console.log(`[Azure Upload] Starting: ${data.byteLength} bytes`);
         const response = await fetch(sasUrl, {
@@ -179,6 +184,7 @@ export async function uploadToAzure(sasUrl: string, data: ArrayBuffer): Promise<
             throw new Error(`HTTP ${response.status} ${response.statusText}: ${responseText.substring(0, 200)}`);
         }
         console.log(`[Azure Upload] Success: ${data.byteLength} bytes uploaded`);
+        return response.headers.get('Last-Modified');
     } catch (e) {
         console.error('[Azure Upload] Failed:', { error: String(e), dataSize: data.byteLength });
         throw e;
@@ -186,10 +192,10 @@ export async function uploadToAzure(sasUrl: string, data: ArrayBuffer): Promise<
 }
 
 // Returns null if blob does not exist yet (404)
-export async function downloadFromAzure(sasUrl: string): Promise<ArrayBuffer | null> {
+export async function downloadFromAzure(sasUrl: string): Promise<{ buffer: ArrayBuffer; modified: string | null } | null> {
     try {
         console.log(`[Azure Download] Starting`);
-        const response = await fetch(sasUrl, { method: 'GET' });
+        const response = await fetch(sasUrl, { method: 'GET', cache: 'no-store' });
         if (response.status === 404) {
             console.log(`[Azure Download] Blob not found (404) - first sync`);
             return null;
@@ -200,13 +206,26 @@ export async function downloadFromAzure(sasUrl: string): Promise<ArrayBuffer | n
         }
         const buffer = await response.arrayBuffer();
         console.log(`[Azure Download] Success: ${buffer.byteLength} bytes downloaded`);
-        return buffer;
+        return { buffer, modified: response.headers.get('Last-Modified') };
     } catch (e) {
         if (!(e instanceof Error && e.message.includes('404'))) {
             console.error('[Azure Download] Failed:', { error: String(e) });
         }
         throw e;
     }
+}
+
+/**
+ * Whether a copy is there and its date. Throws when it cannot tell. A storage
+ * whose CORS rules allow GET but not HEAD refuses the first request before
+ * answering: the copy is then read whole.
+ */
+export async function readAzureCopy(sasUrl: string): Promise<{ exists: boolean; modified: string | null }> {
+    const response = await fetch(sasUrl, { method: 'HEAD', cache: 'no-store' })
+        .catch(() => fetch(sasUrl, { method: 'GET', cache: 'no-store' }));
+    if (response.status === 404) return { exists: false, modified: null };
+    if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
+    return { exists: true, modified: response.headers.get('Last-Modified') };
 }
 
 export async function testAzureConnection(sasUrl: string): Promise<{ ok: boolean; blobExists?: boolean; error?: string }> {

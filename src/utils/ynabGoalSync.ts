@@ -1,4 +1,5 @@
 import type { YnabGoal, YnabGoalAllocation, YnabGoalSyncCandidate, YnabGoalFieldSource } from '../types';
+import { staysPaid } from './paidGoals';
 import type { ParsedGoalDescriptor } from './ynabGoalParser';
 
 export interface ResolvedGoalTarget {
@@ -23,8 +24,18 @@ export interface ResolvedGoalTarget {
 export function resolveGoalTarget(
     parsed: ParsedGoalDescriptor,
     native: { amount: number | null; date: string | null },
-    existing: Pick<YnabGoal, 'targetAmount' | 'targetDate' | 'targetSource'> | null,
+    existing: Pick<YnabGoal, 'targetAmount' | 'targetDate' | 'targetSource' | 'lastPayment'> | null,
 ): ResolvedGoalTarget {
+    // A cyclical capex paid and restarted here: until its note is updated YNAB
+    // still describes the cycle that is over, which must not come back.
+    const over = existing?.lastPayment;
+    const readDate = parsed.date ?? native.date;
+    if (over && existing.targetDate && (readDate === null || readDate === over.targetDate?.slice(0, 10))) {
+        return {
+            amount: existing.targetAmount ?? null, date: existing.targetDate, amountSource: 'local', dateSource: 'local', source: null, confidence: 'high',
+        };
+    }
+
     const localAmount = existing?.targetAmount ?? null;
     const localDate = existing?.targetDate ?? null;
     // A goal kept from the local copy keeps the source it already had, so a
@@ -125,10 +136,13 @@ export function mergeYnabGoalsFromCandidates(
             targetSource,
             lastSyncedAt: now,
             archived: false,
+            // Paid: it stays closed, unless YNAB now has a new date for it.
+            ...(staysPaid(existing, c.parsedDate) ? { archived: true, paidAt: existing!.paidAt, releasedAllocations: existing!.releasedAllocations, releasedExpense: existing!.releasedExpense } : {}),
             ...(c.rawNote ? { ynabNote: c.rawNote } : {}),
             ...(c.investedTag ? { ynabInvestedTag: true } : {}),
             // Set in the tool only: a sync from YNAB must not lose it.
             ...(existing?.cycle ? { cycle: existing.cycle } : {}),
+            ...(existing?.lastPayment ? { lastPayment: existing.lastPayment } : {}),
         });
         if (existing) report.updated += 1;
         else report.created += 1;
@@ -138,7 +152,8 @@ export function mergeYnabGoalsFromCandidates(
         if (allFetchedIds.has(g.id)) continue;
         if (incomingIds.has(g.id)) continue;
         // Created from a category outside the goals group: not this sync's to drop.
-        if (g.origin === 'category') continue;
+        // Nor is a goal created in the tool: YNAB never had it.
+        if (g.origin === 'category' || g.origin === 'tool') continue;
         if (opts.allocations.some(a => a.ynabGoalId === g.id) || opts.heldGoalIds?.has(g.id)) {
             byId.set(g.id, { ...g, archived: true, lastSyncedAt: now });
             report.archived += 1;

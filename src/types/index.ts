@@ -584,14 +584,34 @@ export interface YnabGoal {
   // 'category' = created from the YNAB page for a category outside the goals
   // group (to track where its money is invested, or to give it a target). A
   // goals-group sync never archives or deletes those: they are not its own.
-  origin?: 'goals-group' | 'category';
+  // 'tool' = created here, with no YNAB category (ynabBudgetId is ''): a sync
+  // leaves it alone and nothing about it is written to YNAB. See utils/toolGoals.
+  origin?: 'goals-group' | 'category' | 'tool';
   // The category note as last read from (or written to) YNAB: tells a [PRB]
   // line edited in YNAB apart from one the tool still has to write.
   ynabNote?: string;
   // The category name in YNAB carries the "[Invested]" postfix.
   ynabInvestedTag?: boolean;
+  // Day it was paid ('YYYY-MM-DD'), always with `archived`: a sync leaves it
+  // closed. What was invested for it is kept to undo. See utils/paidGoals.
+  paidAt?: string;
+  releasedAllocations?: YnabGoalAllocation[];
+  // Its Forecast expense as it was (enabled, funding choices), to undo.
+  releasedExpense?: PlannedForecastExpense;
   // Set in the tool only (YNAB knows nothing of it): the expense is cyclical.
   cycle?: SinkingCycle;
+  // Cyclical: how it was before its last payment started a new cycle. A sync
+  // still reading the old target keeps the new one; it also undoes the payment.
+  lastPayment?: GoalPayment;
+}
+
+export interface GoalPayment {
+  paidAt: string;
+  targetAmount?: number;
+  targetDate?: string;
+  targetSource: YnabGoalTargetSource;
+  cycle: SinkingCycle;
+  allocations: YnabGoalAllocation[];
 }
 
 export interface YnabGoalAllocation {
@@ -893,7 +913,7 @@ export interface SLEConfig {
 export type OperationKind =
   | 'prices' | 'liquidity' | 'broker-cash' | 'pac' | 'rebalance' | 'capex-notes' | 'capex-bond'
   | 'virtual-bond' | 'ynab-writeback' | 'ynab-revalue' | 'capex-sync' | 'backup'
-  | 'goal-flows' | 'relocation-queue' | 'capex-match' | 'price-history' | 'bond-maturity' | 'free-buy' | 'capex-sell' | 'sinking-fund' | 'invest-plan';
+  | 'goal-flows' | 'relocation-queue' | 'capex-match' | 'price-history' | 'bond-maturity' | 'free-buy' | 'capex-sell' | 'sinking-fund' | 'invest-plan' | 'wealth-plan' | 'capex-paid';
 
 export interface OperationRecord {
   id: string;
@@ -935,4 +955,41 @@ export const DEFAULT_SECURITY_BUFFER_SETTINGS: SecurityBufferSettings = {
   minPct: 10,
   pyramidCredit: 0.5,
   roles: {},
+};
+
+// ── Goal Pyramid (Plan → Goal Pyramid) ──────────────────────────────
+// Every holding sits on a level of the pyramid, and the levels pay for the
+// goals: the emergency fund, what is due soon, what is far away.
+export type WealthLevel = 'protection' | 'security' | 'growth';
+/** 'outside' = not part of the pyramid (pension fund, operating cash); 'tray' = still to place. */
+export type WealthPlace = WealthLevel | 'outside' | 'tray';
+export type WealthGoalPriority = 'essential' | 'enhancement';
+
+/** What the planner adds to a goal, YNAB capex included (YNAB knows nothing of it). */
+export interface WealthGoalMeta {
+  priority?: WealthGoalPriority;
+  /** The date can slip by this many years. */
+  flexYears?: number;
+  /** Why it matters, in the user's words. */
+  why?: string;
+}
+
+export interface WealthPlanSettings {
+  /** A goal due within this many years belongs to Security, further out to Growth. */
+  horizonYears: number;
+  /** Emergency fund typed by hand; absent = the target of Expense Planning. */
+  emergencyTarget?: number;
+  /** Expected yearly return of each level, %. */
+  returns: Record<WealthLevel, number>;
+  /** Holding key → where the user put it; absent = the default of its portfolio's role. */
+  placements: Record<string, WealthPlace>;
+  /** Goal id (YNAB capex or created here) → what the planner adds. */
+  goalMeta: Record<string, WealthGoalMeta>;
+}
+
+export const DEFAULT_WEALTH_PLAN_SETTINGS: WealthPlanSettings = {
+  horizonYears: 7,
+  returns: { protection: 0, security: 2, growth: 4 },
+  placements: {},
+  goalMeta: {},
 };

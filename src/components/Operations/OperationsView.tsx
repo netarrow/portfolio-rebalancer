@@ -6,6 +6,7 @@ import type { OperationTodo } from '../../utils/operationsQueue';
 import { OPERATION_ICON as KIND_ICON, useOperationsTodos } from './useOperationsTodos';
 import { capexBondMatch } from '../../utils/capexBondMatch';
 import { formatCurrencyExact } from '../YnabGoals/goalRows';
+import { isToolGoal } from '../../utils/toolGoals';
 import { useCapexSync } from '../YnabImport/useCapexSync';
 import OrdersReviewModal from './OrdersReviewModal';
 import InvestmentPlanModal, { type InvestmentPlanResult } from './InvestmentPlanModal';
@@ -16,12 +17,13 @@ import PacConfirmModal from '../Pac/PacConfirmModal';
 import CapexNotesModal from '../YnabGoals/CapexNotesModal';
 import CapexBondModal from '../YnabGoals/CapexBondModal';
 import ConcretizeModal from '../modals/ConcretizeModal';
+import { confirmGoalPaid } from '../YnabGoals/confirmGoalPaid';
 import CapexSyncModal from '../YnabTracking/CapexSyncModal';
 import RevalueModal from '../YnabTracking/RevalueModal';
 
 /** The to-dos that are done on their own page: their button opens it. */
 const VIEW_LABEL: Record<NonNullable<OperationTodo['view']>, string> = {
-    fundRelocation: 'Capital Allocation', settings: 'Settings', summary: 'Expense Planning', dashboard: 'Dashboard', portfolios: 'Portfolios',
+    fundRelocation: 'Capital Allocation', settings: 'Settings', summary: 'Expense Planning', dashboard: 'Dashboard', portfolios: 'Portfolios', wealthPlan: 'Goal Pyramid',
 };
 
 const SNOOZE_DAYS = 7;
@@ -43,7 +45,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
         pacPlans, skipPacInstalment, ynabGoals, ynabGoalAllocations, virtualBonds, ynabConfig,
         syncToAzure, refreshPrices, prepareBrokerLiquiditySync,
         applyBrokerLiquiditySync, adjustBrokerLiquidity, addTransactionsBulk, concretizeVirtualBond, operations, recordOperation,
-        setRelocationQueue, consumePortfolioCash, refreshHistory, updateAssetSettings, setAssetMaturities, addAllocation, adjustYnabGoalCash,
+        setRelocationQueue, consumePortfolioCash, refreshHistory, updateAssetSettings, setAssetMaturities, addAllocation, adjustYnabGoalCash, markGoalPaid,
     } = usePortfolio();
     const currencyIso = ynabConfig?.currencyIso || 'EUR';
     const fmt = (v: number) => formatCurrencyExact(v, currencyIso);
@@ -123,6 +125,15 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
                 setCashMode((todo.amount ?? 0) > 0 && todo.cashAction !== 'transfer' ? 'invest' : 'transfer');
                 setActive(todo);
                 return;
+            case 'capex-paid': {
+                const goal = ynabGoals.find(g => g.id === todo.goalId);
+                const paidAt = goal && await confirmGoalPaid(goal, currencyIso);
+                if (paidAt) {
+                    markGoalPaid(goal.id, paidAt);
+                    record(todo, `Paid on ${paidAt}${goal.cycle ? ': its next cycle has started' : ''}`);
+                }
+                return;
+            }
             case 'price-history': {
                 setBusyKey(todo.key);
                 try { await refreshHistory(); record(todo, `History update started for ${heldTickers.length} tickers`); }
@@ -200,7 +211,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
         // YNAB as it will be once its steps are done, so the same bond is not
         // proposed again before the next sync reads the real figure.
         adjustYnabGoalCash(Object.fromEntries(result.capex.filter(c => bought.has(c.goalId)).map(c => [c.goalId, c.amount - bought.get(c.goalId)!])));
-        const ynab = result.capex.filter(c => bought.has(c.goalId)).map(c => {
+        const ynab = result.capex.filter(c => bought.has(c.goalId) && !ynabGoals.some(g => g.id === c.goalId && isToolGoal(g))).map(c => {
             const target = Math.max(0, c.ynab.before - bought.get(c.goalId)!);
             return `${c.name}: YNAB target ${fmt(c.ynab.before)} → ${fmt(target)}`;
         });
@@ -527,6 +538,7 @@ const actionLabel = (t: OperationTodo): string => {
         case 'bond-maturity': return 'Register…';
         case 'price-history': return 'Update history';
         case 'invest-plan': return 'Open plan…';
+        case 'capex-paid': return 'Mark as paid…';
         default: return 'Open…';
     }
 };

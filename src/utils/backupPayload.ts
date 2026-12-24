@@ -2,7 +2,7 @@ import type {
     Transaction, AssetDefinition, Portfolio, Broker, AssetAllocationSettings, MacroAllocation, GoalAllocation, Goal,
     YnabCategoryMapping, YnabFundingSettings, YnabGoal, YnabGoalAllocation, YnabMacroMappings, VirtualBond,
     FreeCommissionPeriod, PlannedForecastExpense, AssetScope, Person, YnabAccountMappings, PacPlan, PacExecution,
-    GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabGoalQuote, OperationRecord, SecurityBufferSettings,
+    GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabGoalQuote, OperationRecord, SecurityBufferSettings, WealthPlanSettings,
 } from '../types';
 import { DEFAULT_SECURITY_BUFFER_SETTINGS, DEFAULT_YNAB_FUNDING_SETTINGS } from '../types';
 import { normalizeAssetAllocationSettings } from './assetAllocation';
@@ -10,6 +10,7 @@ import { normalizeYnabAccountMappings } from './ynabAccountMappings';
 import { normalizeYnabTrackingConfig } from './ynabTrackingPlan';
 import { normalizeYnabGoalQuotes, normalizeYnabWriteLog } from './ynabWriteBack';
 import { normalizeOperations } from './operationsQueue';
+import { normalizeWealthPlanSettings } from './wealthPyramid';
 
 // The data a backup carries — the same for the JSON file and the Azure blob,
 // so the two can never drift apart: both are built by `buildBackupData` and
@@ -75,6 +76,8 @@ export interface BackupData {
     pacExecutions?: PacExecution[];
     // Security Buffer target: age, risk-free rate, floor, credit and the pyramid role of each portfolio.
     securityBufferSettings?: SecurityBufferSettings;
+    // Goal Pyramid: where each holding sits, the goals created in the tool and the plan's assumptions.
+    wealthPlanSettings?: WealthPlanSettings;
 }
 
 // Version of the JSON backup file. v7 carries every field of BackupData (v6
@@ -119,8 +122,16 @@ export function buildBackupData(state: BackupData): BackupData {
         pacPlans: state.pacPlans,
         pacExecutions: state.pacExecutions,
         securityBufferSettings: state.securityBufferSettings,
+        wealthPlanSettings: state.wealthPlanSettings,
     };
 }
+
+// Nothing entered yet: a new browser, or a tool just reset. The automatic Azure
+// sync never uploads this, or opening the app on an empty device would replace
+// the good copy before it could be restored. The manual sync still does.
+export const isEmptyBackup = (data: BackupData): boolean =>
+    data.transactions.length === 0 && data.portfolios.length === 0 && data.brokers.length === 0
+    && (data.ynabGoals ?? []).length === 0;
 
 // What a restore applies. The core fields are in every backup ever written and
 // always replace the local ones. Every other field is `undefined` when the
@@ -164,6 +175,7 @@ export interface ParsedBackup {
     pacPlans?: PacPlan[];
     pacExecutions?: PacExecution[];
     securityBufferSettings?: SecurityBufferSettings;
+    wealthPlanSettings?: WealthPlanSettings;
 }
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
@@ -254,6 +266,7 @@ export function parseBackupData(raw: unknown, fallbackBudgetId?: string): Parsed
                 roles: asRecord(r.roles),
             } as SecurityBufferSettings
             : DEFAULT_SECURITY_BUFFER_SETTINGS),
+        wealthPlanSettings: optional(data, 'wealthPlanSettings', normalizeWealthPlanSettings),
     };
 }
 
@@ -292,6 +305,7 @@ export const BACKUP_STORAGE_KEYS = {
     pacPlans: 'portfolio_pac_plans',
     pacExecutions: 'portfolio_pac_executions',
     securityBufferSettings: 'portfolio_security_buffer',
+    wealthPlanSettings: 'portfolio_wealth_plan',
 } as const satisfies Record<Exclude<keyof ParsedBackup, 'ynabGoalsGroupId' | 'ynabGoalsGroupName' | 'ynabLastGoalsSyncAt'>, string>;
 
 export type StoredBackupField = keyof typeof BACKUP_STORAGE_KEYS;

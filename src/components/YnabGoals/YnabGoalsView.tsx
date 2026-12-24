@@ -12,6 +12,8 @@ import CapexSyncModal from '../YnabTracking/CapexSyncModal';
 import CapexNotesModal from './CapexNotesModal';
 import { capexNotesOutOfDate, wantsInvestedTag } from '../../utils/ynabCapexNotes';
 import { useCapexSync } from '../YnabImport/useCapexSync';
+import { isToolGoal } from '../../utils/toolGoals';
+import GoalEditor from '../WealthPlan/GoalEditor';
 import { buildGoalRow, formatCurrency, formatCurrencyExact } from './goalRows';
 import { useMaturityLadder } from './useMaturityLadder';
 
@@ -87,6 +89,9 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
     };
 
     const [setupGoalId, setSetupGoalId] = useState<string | null>(null);
+    const [adding, setAdding] = useState(false);
+    const addButton = <button type="button" className="btn btn-secondary" onClick={() => setAdding(true)} title="A goal with no YNAB category">+ Add</button>;
+    const editor = adding && <GoalEditor onClose={() => setAdding(false)} />;
     const [bondGoalId, setBondGoalId] = useState<string | null>(null);
     const { ladder } = useMaturityLadder();
     // Tied to a specific bond, or to the portfolio as a whole (then a bond
@@ -162,6 +167,8 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [ynabGoals, ynabGoalAllocations, pinnedCoverage]);
 
+    const unlinked = rows.filter(r => isToolGoal(r.goal) && !r.goal.archived);
+
     // Targets set in the tool that the YNAB notes do not carry yet, and names
     // whose "[Invested]" postfix no longer says how the capex is held.
     const tagOf = useMemo(() => {
@@ -183,13 +190,15 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
 
     const setupRow = setupGoalId ? rows.find(r => r.goal.id === setupGoalId) ?? null : null;
 
-    if (!ynabConfig) {
+    // Goals created in the tool need no YNAB.
+    if (!ynabConfig && ynabGoals.length === 0) {
         return (
             <div style={{ maxWidth: 720, margin: '2rem auto', padding: '2rem', backgroundColor: 'var(--bg-card)', borderRadius: 'var(--radius-lg)', textAlign: 'center' }}>
                 <h2 style={{ marginBottom: '1rem' }}>YNAB not configured</h2>
                 <p style={{ color: 'var(--text-secondary)' }}>
-                    Configure YNAB first to sync your planned capex.
+                    Configure YNAB to sync your planned capex, or add a goal here.
                 </p>
+                <div style={{ marginTop: '1rem' }}>{editor || addButton}</div>
             </div>
         );
     }
@@ -204,7 +213,9 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
                 <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap' }}>
                     {groupPicker}
                     {syncButton}
+                    {addButton}
                 </div>
+                {editor}
                 {capexSync.modal}
             </div>
         );
@@ -216,17 +227,18 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
                 <div>
                     {!embedded && <h2 className="ynab-goals-title">Planned Capex</h2>}
                     <div className="ynab-goals-subtitle">
-                        {ynabConfig.goalsGroupName && <>Group <strong>{ynabConfig.goalsGroupName}</strong></>}
-                        {ynabConfig.lastGoalsSyncAt && (
+                        {ynabConfig?.goalsGroupName && <>Group <strong>{ynabConfig.goalsGroupName}</strong></>}
+                        {ynabConfig?.lastGoalsSyncAt && (
                             <> <span className="dot-sep">·</span> Last sync {new Date(ynabConfig.lastGoalsSyncAt).toLocaleString('en-IE')}</>
                         )}
                     </div>
                 </div>
                 <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                    {groupPicker}
-                    {syncButton}
+                    {ynabConfig && <>{groupPicker}{syncButton}</>}
+                    {addButton}
                 </div>
             </header>
+            {editor}
             {capexSync.modal}
 
             <div className="ygl-totals">
@@ -270,6 +282,15 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
                 </div>
             )}
 
+            {ynabConfig && unlinked.length > 0 && (
+                <div className="ygl-writeback">
+                    <span>
+                        <strong>{unlinked.length} goal{unlinked.length === 1 ? '' : 's'} not linked to YNAB</strong> · {unlinked.map(r => r.goal.name).join(', ')}: no sync and no writeback until linked to a category
+                    </span>
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => setSetupGoalId(unlinked[0].goal.id)}>Link…</button>
+                </div>
+            )}
+
             <div className="ygl-list" role="list">
                 <div className="ygl-head" aria-hidden>
                     <span>Capex</span>
@@ -298,7 +319,10 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
                                     {g.targetAmount != null && <>{formatCurrency(g.targetAmount, currencyIso)}</>}
                                     {g.targetAmount != null && g.targetDate && <span className="dot-sep">·</span>}
                                     {g.targetDate && <>{formatShortDate(g.targetDate)}{r.monthsRemaining != null && ` (${r.monthsRemaining}m)`}</>}
-                                    {g.archived && <span className="badge badge-warn">archived</span>}
+                                    {isToolGoal(g) && !g.archived && (ynabConfig
+                                        ? <span className="badge badge-warn" title="Created in the app, no YNAB category yet: open its Setup to link it">not linked</span>
+                                        : <span className="badge badge-info" title="Created in the app">in app</span>)}
+                                    {g.paidAt ? <span className="badge badge-info">paid {formatShortDate(g.paidAt)}</span> : g.archived && <span className="badge badge-warn">archived</span>}
                                     {writebackByGoal.has(g.id) && (
                                         <button
                                             type="button"

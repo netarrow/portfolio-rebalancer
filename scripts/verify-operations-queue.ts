@@ -198,6 +198,6 @@ check('free buy: never used', detectFreeBuyPromos({ periods: [], brokers: [promo
     const sink = (f: ReturnType<typeof fund>) => detectSinkingFunds({ summary: { funds: [f], annualQuota: 2400, behind: f.behind, setAside: 12000 } });
     check('sinking fund: behind its line', sink(fund(2400)).map(t => [t.key, t.title, t.amount]), [['sinking-fund:car', 'Car: €2,400 behind its line', -2400]]);
     check('sinking fund: under 5% of the target is not a to-do', sink(fund(1100)).length, 0);
-    check('sinking fund: a cycle that has ended asks for the next one', sink(fund(0, true)).map(t => t.key), ['sinking-fund:car:ended']);
+    check('sinking fund: past its date it is a question of payment, not of saving', sink(fund(5000, true)).length, 0);
 }
 console.log('all operations queue checks passed');

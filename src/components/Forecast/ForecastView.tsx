@@ -1354,10 +1354,10 @@ const ForecastView: React.FC = () => {
                     </div>
                     {ynabPlannedExpenses.length === 0 ? (
                         <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)' }}>
-                            No YNAB goal expenses in the plan. Goals with a target amount and date are imported automatically from the YNAB Goals section; use Sync to re-import them.
+                            No planned capex in the simulation. The ones with a target amount and a date, from YNAB or created in the app, come in by themselves; use Sync to bring back the ones you removed.
                             {goalsWithoutTarget > 0 && (
                                 <div style={{ marginTop: '0.35rem', color: 'var(--color-warning, #F59E0B)' }}>
-                                    ⚠ {goalsWithoutTarget} goal{goalsWithoutTarget === 1 ? ' in' : 's in'} YNAB Goals {goalsWithoutTarget === 1 ? 'has' : 'have'} no target amount + date, so {goalsWithoutTarget === 1 ? 'it cannot' : 'they cannot'} become a planned expense. Give {goalsWithoutTarget === 1 ? 'it' : 'them'} a target there (or in YNAB, then sync the goals) and Sync here.
+                                    ⚠ {goalsWithoutTarget} goal{goalsWithoutTarget === 1 ? ' in' : 's in'} Planned Capex {goalsWithoutTarget === 1 ? 'has' : 'have'} no target amount + date, so {goalsWithoutTarget === 1 ? 'it cannot' : 'they cannot'} become a planned expense. Give {goalsWithoutTarget === 1 ? 'it' : 'them'} a target there (or in YNAB, then sync the goals) and Sync here.
                                 </div>
                             )}
                         </div>

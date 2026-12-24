@@ -352,7 +352,11 @@ const TargetSettings: React.FC<TargetSettingsProps> = ({ section = 'general' }) 
                 return;
             }
         }
-        setAzureConfig(prev => ({ ...prev, sasUrl: trimmed, passphrase: localPassphrase }));
+        // Another address is another copy: nothing is known of it yet.
+        setAzureConfig(prev => ({
+            ...prev, sasUrl: trimmed, passphrase: localPassphrase, syncedHash: undefined,
+            ...(trimmed !== prev.sasUrl ? { lastSync: null, knownCopy: undefined } : {}),
+        }));
         setConnectionStatus('idle');
         Swal.fire({ title: 'Settings saved', icon: 'success', timer: 1500, showConfirmButton: false });
     };
@@ -1035,32 +1039,20 @@ const TargetSettings: React.FC<TargetSettingsProps> = ({ section = 'general' }) 
                     {/* Sync + Restore */}
                     {azureConfig.enabled && azureConfig.sasUrl && (
                         <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', paddingTop: '0.5rem', borderTop: '1px solid var(--border-color)' }}>
-                            {azureConfig.lastSync === null ? (
-                                <button
-                                    onClick={handleSyncNow}
-                                    disabled={azureSyncing}
-                                    style={{ padding: '0.6rem 1.2rem', backgroundColor: 'var(--color-primary)', color: 'white', border: 'none', borderRadius: 'var(--radius-md)', cursor: 'pointer', fontWeight: 600 }}
-                                >
-                                    Initialize on Azure
-                                </button>
-                            ) : (
-                                <>
-                                    <button
-                                        onClick={handleSyncNow}
-                                        disabled={azureSyncing}
-                                        style={{ padding: '0.6rem 1.2rem', backgroundColor: 'var(--bg-card)', border: '1px solid var(--color-primary)', color: 'var(--color-primary)', borderRadius: 'var(--radius-md)', cursor: 'pointer', fontWeight: 600 }}
-                                    >
-                                        Sync now
-                                    </button>
-                                    <button
-                                        onClick={handleRestoreFromAzure}
-                                        disabled={azureSyncing}
-                                        style={{ padding: '0.6rem 1.2rem', backgroundColor: 'var(--bg-card)', border: '1px solid var(--text-secondary)', color: 'var(--text-primary)', borderRadius: 'var(--radius-md)', cursor: 'pointer', fontWeight: 600 }}
-                                    >
-                                        Restore from Azure
-                                    </button>
-                                </>
-                            )}
+                            <button
+                                onClick={handleSyncNow}
+                                disabled={azureSyncing}
+                                style={{ padding: '0.6rem 1.2rem', backgroundColor: 'var(--bg-card)', border: '1px solid var(--color-primary)', color: 'var(--color-primary)', borderRadius: 'var(--radius-md)', cursor: 'pointer', fontWeight: 600 }}
+                            >
+                                {azureConfig.lastSync === null ? 'Initialize on Azure' : 'Sync now'}
+                            </button>
+                            <button
+                                onClick={handleRestoreFromAzure}
+                                disabled={azureSyncing}
+                                style={{ padding: '0.6rem 1.2rem', backgroundColor: 'var(--bg-card)', border: '1px solid var(--text-secondary)', color: 'var(--text-primary)', borderRadius: 'var(--radius-md)', cursor: 'pointer', fontWeight: 600 }}
+                            >
+                                Restore from Azure
+                            </button>
                             <span style={{ alignSelf: 'center', color: 'var(--text-muted)', fontSize: '0.8rem' }}>
                                 {azureConfig.lastSync
                                     ? `Last sync: ${new Date(azureConfig.lastSync).toLocaleString('en-GB')}`

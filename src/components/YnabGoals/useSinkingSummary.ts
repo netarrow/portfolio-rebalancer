@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
+import { goalInBudget } from '../../utils/toolGoals';
 import { pinnedAllocationCoverage } from '../../utils/goalAllocationCoverage';
 import { buildSinkingSummary, type SinkingSummary } from '../../utils/sinkingFunds';
 
@@ -19,7 +20,7 @@ export const useSinkingSummary = (): SinkingSummary => {
         const invested = new Map<string, number>();
         ynabGoalAllocations.forEach(a => invested.set(a.ynabGoalId, (invested.get(a.ynabGoalId) ?? 0) + (pinned.get(a.id) ?? a.amount)));
         return buildSinkingSummary(
-            ynabGoals.filter(g => !budgetId || g.ynabBudgetId === budgetId),
+            ynabGoals.filter(g => !budgetId || goalInBudget(g, budgetId)),
             g => Math.max(0, g.cashCoverage || 0) + (invested.get(g.id) ?? 0),
             new Date().toLocaleDateString('sv-SE'),
         );

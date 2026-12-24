@@ -5,8 +5,9 @@ import { calculateAssets, isCashTicker, isGroupKey } from '../../utils/portfolio
 import {
     detectBondMaturities, detectBrokerCash, detectCapex, detectCapexMatching, detectCapexSelling, detectFreeBrokerCash, detectFreeBuyPromos,
     detectGoalFlows, detectLiquidity, detectPac, detectPriceHistory, detectPrices, detectRebalance, detectRelocationQueue, detectSyncs,
-    crossBrokerCash, detectSinkingFunds, detectVirtualBonds, visibleTodos, type OperationTodo,
+    crossBrokerCash, detectPaidCapex, detectSinkingFunds, detectVirtualBonds, visibleTodos, type OperationTodo,
 } from '../../utils/operationsQueue';
+import { paidHints } from '../../utils/paidGoals';
 import { pinnedAllocationCoverage } from '../../utils/goalAllocationCoverage';
 import { wantsInvestedTag } from '../../utils/ynabCapexNotes';
 import { buildRevaluationPreview, suggestReassignments } from '../../utils/ynabWriteBack';
@@ -17,6 +18,8 @@ import { useMaturityLadder } from '../YnabGoals/useMaturityLadder';
 import { useCashPlan } from '../YnabImport/useCashPlan';
 import { useSinkingSummary } from '../YnabGoals/useSinkingSummary';
 import { useInvestmentPlan } from './useInvestmentPlan';
+import { useWealthPyramid } from '../WealthPlan/useWealthPyramid';
+import { detectWealthPlan } from '../../utils/wealthPyramid';
 import { crossInvestmentPlan } from '../../utils/investmentPlan';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { RESERVE_ALLOCATED_CASH_KEY } from '../../utils/brokerLiquidity';
@@ -25,7 +28,7 @@ export const OPERATION_ICON: Record<OperationTodo['kind'], string> = {
     prices: '💱', liquidity: '🏦', 'broker-cash': '💶', pac: '📊', rebalance: '⚖️', 'capex-notes': '🧾', 'capex-bond': '🔎',
     'virtual-bond': '🧩', 'ynab-writeback': '🔁', 'ynab-revalue': '📈', 'capex-sync': '↻', backup: '☁️',
     'goal-flows': '🔀', 'relocation-queue': '📦', 'capex-match': '🎯', 'price-history': '📉', 'bond-maturity': '📅',
-    'free-buy': '🎁', 'capex-sell': '💸', 'sinking-fund': '🪣', 'invest-plan': '🧭',
+    'free-buy': '🎁', 'capex-sell': '💸', 'sinking-fund': '🪣', 'invest-plan': '🧭', 'wealth-plan': '🧱', 'capex-paid': '🧾',
 };
 
 /**
@@ -41,12 +44,13 @@ export const useOperationsTodos = (now: Date) => {
         ynabAccountMappings, azureConfig, operations,
         ynabMigratedBrokerIds, ynabTrackingConfig, ynabWriteLog,
         goals, goalModeTargets, goalFlowPortfolioStates, relocationQueue,
-        priceHistory, freeCommissionPeriods,
+        priceHistory, freeCommissionPeriods, ynabSpendingHistoryByBudget,
     } = usePortfolio();
     const { ladder } = useMaturityLadder();
     const cashPlan = useCashPlan();
     const sinking = useSinkingSummary();
     const investment = useInvestmentPlan(now);
+    const wealth = useWealthPyramid(now);
     const currencyIso = ynabConfig?.currencyIso || 'EUR';
     const fmt = (v: number) => formatCurrencyExact(v, currencyIso);
     // The Dashboard's "Reserve cash allocated to portfolios" setting, read as is.
@@ -113,6 +117,10 @@ export const useOperationsTodos = (now: Date) => {
             ...detectBondMaturities({ portfolios, transactions, assetSettings: effectiveAssetSettings, marketData, now }),
             ...detectCapexSelling({ ladder, now }),
             ...detectSinkingFunds({ summary: sinking }),
+            ...detectPaidCapex({ hints: paidHints({
+                goals: ynabGoals, allocations: ynabGoalAllocations, today: now.toLocaleDateString('sv-SE'),
+                historyOf: id => ynabSpendingHistoryByBudget[id] ?? [],
+            }) }),
             ...detectPriceHistory({ tickers: heldTickers, history: priceHistory, assetSettings: effectiveAssetSettings, now }),
             ...detectFreeBuyPromos({ periods: freeCommissionPeriods, brokers, now }),
             ...detectVirtualBonds({ virtualBonds, transactions }),
@@ -142,9 +150,12 @@ export const useOperationsTodos = (now: Date) => {
         }
         // Keeping, moving and investing cash read the same plan.
         const crossed = crossBrokerCash(list, { plan: cashPlan, brokers, portfolioName: id => portfolios.find(p => p.id === id)?.name });
-        return crossInvestmentPlan(crossed, investment.plan, id => brokers.find(b => b.id === id)?.name ?? id, cashPlan);
+        const invested = crossInvestmentPlan(crossed, investment.plan, id => brokers.find(b => b.id === id)?.name ?? id, cashPlan);
+        return [...invested, ...detectWealthPlan({
+            pyramid: wealth.pyramid, settings: wealth.settings, investing: invested.some(t => t.key === 'invest-plan'),
+        })];
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [cashPlan, investment.plan, sinking, pacPlans, pacExecutions, priceTickers, marketData, brokers, ynabAccountMappings, operations, portfolios, scopedTransactions,
+    }, [cashPlan, wealth, ynabSpendingHistoryByBudget, investment.plan, sinking, pacPlans, pacExecutions, priceTickers, marketData, brokers, ynabAccountMappings, operations, portfolios, scopedTransactions,
         effectiveAssetSettings, scopedBrokers, virtualBonds, transactions, ynabGoals, ynabGoalAllocations, tagOf, ynabConfig,
         azureConfig, reserveAllocatedCash, assetSettings, goals, goalModeTargets, goalFlowPortfolioStates, relocationQueue, ladder,
         heldTickers, priceHistory, freeCommissionPeriods, tracking.accounts, tracking.plan, guard.ok, writebackInUse, ynabTrackingConfig, ynabWriteLog, now]);

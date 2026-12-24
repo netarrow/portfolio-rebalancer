@@ -323,7 +323,7 @@ export const buildCategoryPositions = (input: CoverageInput): CategoryPosition[]
         let goal: CategoryPosition['goal'];
         if (goalEntity && !goalEntity.archived) {
             goal = { amount: goalEntity.targetAmount, date: goalEntity.targetDate, source: 'goal' };
-        } else {
+        } else if (!goalEntity?.paidAt) {
             const parsed = parseGoalDescriptor(category.name, category.note);
             const native = nativeGoalTarget(category);
             const amount = parsed.amount ?? native.amount;

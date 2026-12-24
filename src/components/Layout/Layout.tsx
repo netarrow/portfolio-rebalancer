@@ -1,6 +1,6 @@
 import React from 'react';
 
-type View = 'home' | 'dashboard' | 'transactions' | 'settings' | 'portfolios' | 'brokers' | 'goals' | 'forecast' | 'stats' | 'performance' | 'disclaimer' | 'globalRebalancing' | 'summary' | 'pac' | 'fundRelocation' | 'operations' | 'ynabTracking' | 'ynabSettings';
+type View = 'home' | 'dashboard' | 'transactions' | 'settings' | 'portfolios' | 'brokers' | 'goals' | 'forecast' | 'stats' | 'performance' | 'disclaimer' | 'globalRebalancing' | 'summary' | 'pac' | 'fundRelocation' | 'operations' | 'ynabTracking' | 'ynabSettings' | 'wealthPlan';
 
 interface LayoutProps {
   currentView: View;
@@ -25,6 +25,7 @@ const menuStructure = [
     label: '🧭 Plan',
     items: [
       { label: '🗒️ Expense Planning', view: 'summary' as const },
+      { label: '🧱 Goal Pyramid', view: 'wealthPlan' as const },
       { label: '📊 PAC', view: 'pac' as const },
     ],
   },

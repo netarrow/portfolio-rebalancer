@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import { buildExpensePlanningTargets, capexRouting, type CapexLiquidityItem, type ExpensePlanningTarget } from '../../utils/expensePlanningTargets';
+import { goalInBudget } from '../../utils/toolGoals';
 import { buildCashPlan, type CashPlan } from '../../utils/cashPlan';
 import { useYnabCoverage } from './useYnabCoverage';
 import { useMaturityLadder } from '../YnabGoals/useMaturityLadder';
@@ -61,7 +62,7 @@ export const useExpensePlanningTargets = (): ExpensePlanningTargets => {
                 fundCashByAccount: [], fundPortfolioIds: [],
             };
         }
-        const goals = ynabGoals.filter(g => g.ynabBudgetId === budgetId);
+        const goals = ynabGoals.filter(g => goalInBudget(g, budgetId));
         const heldByPortfolio = Object.fromEntries(ladder.portfolios.map(p => [p.portfolioId, p.held]));
         const routing = { goals, allocations: ynabGoalAllocations, horizonMonths, ladder: ladder.goals, heldByPortfolio };
         const cash = capexRouting(routing);

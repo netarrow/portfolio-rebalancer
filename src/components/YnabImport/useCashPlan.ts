@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import { buildAccountCashPlans, type AccountCashPlan, type CashPlan } from '../../utils/cashPlan';
+import { goalInBudget } from '../../utils/toolGoals';
 import { useYnabCoverage } from './useYnabCoverage';
 import { useExpensePlanningTargets } from './useExpensePlanningTargets';
 
@@ -17,7 +18,7 @@ export const useAccountCashPlans = (): AccountCashPlan[] => {
     return useMemo(() => buildAccountCashPlans({
         report,
         fundPortfolioIds: fundKey.split(',').filter(Boolean),
-        activeGoalIds: new Set(ynabGoals.filter(g => !g.archived && g.ynabBudgetId === budgetId).map(g => g.id)),
+        activeGoalIds: new Set(ynabGoals.filter(g => !g.archived && goalInBudget(g, budgetId)).map(g => g.id)),
     }), [report, fundKey, ynabGoals, budgetId]);
 };
 

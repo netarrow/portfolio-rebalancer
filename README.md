@@ -398,6 +398,16 @@ Risky and failed plans:
 ![Forecast — risky](screenshots/forecast_riskyplan.png)
 ![Forecast — failed](screenshots/forecast_failed.png)
 
+### Goal Pyramid
+
+*Plan → Goal Pyramid* ties the goals, the holdings that pay for them and the operations that follow into one plan. There is one list of goals: the planned capex read from YNAB and the ones created here sit side by side, and the Forecast, Expense Planning, the Security Buffer and the investment plan read them all. A goal created here has no YNAB category and is flagged *not linked* in both pages: a sync leaves it alone and nothing about it is written to YNAB, until it is linked to a category — then the two become one. Once an expense has been made, **Mark as paid** closes its goal: the plan stops asking for it, the Forecast stops charging it, its investments are free again and a sync does not bring it back. Operations asks when a goal looks paid (its YNAB category was spent, or its date has passed); a cyclical capex is emptied instead and starts again, for a target N years after the payment, in the plan, in the Forecast and at the next sync too.
+
+- **Goals** — the emergency fund, the goals within the horizon (7 years by default) and the ones beyond it, on a donut and a timeline. Each goal can carry a priority (essential / enhancement), how many years its date can slip and why it matters, and shows when it will be ready.
+- **Pyramid** — every holding sits on one level: **Protection** (emergency fund), **Security** (goals within the horizon, plus the psychological buffer of the Security Buffer target) or **Growth** (the rest). Holdings follow the role of their portfolio; what has no role waits in the **To place** tray, to be dragged onto a level, picked from its menu, or placed by *Sort for me*. Operating cash, pension funds and excluded portfolios stay outside.
+- **Stay on plan** — what to move now (a level holding more than it needs, money of a goal that is now close still on Growth, PAC feeding a level above the one to fill, goals behind their date) and where the monthly savings go, level by level and month by month.
+
+Inside a level, money goes first to the goals it is already allocated to, then to the others, nearest date first; a surplus only ever moves up. Monthly savings are read from Expense Planning (*Savings from income*, the average of its YNAB history), or from the active PAC without YNAB; only the horizon and the return of each level are set here. Moving a holding between levels changes the plan only: no transaction is recorded. Once the plan is in use, its operations also show in **Operations** and on the Home.
+
 ### PAC
 
 Auto-track a recurring investment plan (*piano di accumulo*) — since the app has no background jobs, installments are only ever computed on the fly and only ever recorded when you confirm them.
@@ -527,7 +537,7 @@ The control room for data, sync, price refresh and integrations.
 
 - **Data Management** — JSON backup / restore (plaintext). The file carries exactly what the Azure sync carries — portfolios, transactions, targets, goals, virtual bonds, PAC plans, people, scope and planner settings, and every YNAB mapping, goal, write-back log and frozen share — and nothing local-only (credentials, price history, YNAB spending history). Restoring an older backup only replaces what that file carries: anything it predates (e.g. YNAB mappings in a pre-v7 file) keeps its current value instead of being wiped. With Azure sync on, the restored data also replaces the Azure copy a few seconds later — the restore dialog says so.
 - **Price History** — a *separate* backup for the daily price-history series; **Update History** backfills each asset from its first purchase date.
-- **Cloud Sync (Azure)** — optional encrypted Blob sync: data is encrypted with AES-256-GCM in the browser before upload, so Azure only ever stores an opaque blob.
+- **Cloud Sync (Azure)** — optional encrypted Blob sync: data is encrypted with AES-256-GCM in the browser before upload, so Azure only ever stores an opaque blob. With more than one device on the same copy, none ever replaces a newer version unasked: on opening, on coming back to the page and before every upload it checks the copy, and asks whether to restore it or replace it. Data that has not changed is not uploaded again.
 
 **Free Buy Promotions** — paste a broker's monthly list of commission-free ISINs (free text, ISINs are auto-detected) and pick the month and the broker running the promo:
 

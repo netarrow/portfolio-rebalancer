@@ -17,6 +17,7 @@ import { buildGoalFlowPlan, goalFlowMoveToRequest, LIQUIDITY_LEVEL_ID } from './
 import type { RelocationRequest } from './fundRelocation';
 import type { MaturityLadder } from './maturityLadder';
 import type { CashPlan } from './cashPlan';
+import type { PaidHint } from './paidGoals';
 import type { SinkingSummary } from './sinkingFunds';
 
 /**
@@ -52,7 +53,7 @@ export interface OperationTodo {
     /** Broker cash: the action is a transfer whatever the sign of `amount`. */
     cashAction?: 'transfer';
     /** Where its own page is, for the to-dos that are done there. */
-    view?: 'fundRelocation' | 'settings' | 'summary' | 'dashboard' | 'portfolios';
+    view?: 'fundRelocation' | 'settings' | 'summary' | 'dashboard' | 'portfolios' | 'wealthPlan';
 }
 
 // How old something may get before it is due again.
@@ -354,6 +355,17 @@ export const detectVirtualBonds = (input: { virtualBonds: VirtualBond[]; transac
         } as OperationTodo];
     });
 
+const restarts = (g: YnabGoal) => g.cycle?.years ? ` · then it starts again, every ${g.cycle.years} years` : '';
+
+/** A capex that looks paid is asked about: until it is marked, the plan and the Forecast still count it. */
+export const detectPaidCapex = (input: { hints: PaidHint[] }): OperationTodo[] => input.hints.map(h => ({
+    key: `capex-paid:${h.goal.id}`, kind: 'capex-paid', goalId: h.goal.id, urgency: h.reason === 'spent' ? 'due' : 'info',
+    title: `Has ${h.goal.name} been paid?`,
+    detail: h.reason === 'spent'
+        ? `${eur0(h.spent)} left its YNAB category, against a target of ${eur0(h.goal.targetAmount!)} · mark it as paid, or the plan and the Forecast count it again${restarts(h.goal)}`
+        : `its date (${h.goal.targetDate!.slice(0, 10)}) has passed · mark it as paid, or move its date${restarts(h.goal)}`,
+}));
+
 export const detectSyncs = (input: {
     goalsGroupSet: boolean;
     lastGoalsSyncAt?: string;
@@ -499,17 +511,13 @@ export const SINKING_BEHIND_MIN = 100;
 export const SINKING_BEHIND_SHARE = 0.05;
 
 /**
- * Cyclical capex (sinking funds): one whose cycle has ended — bought, or to
- * buy: either way the next cycle is to start — and one that holds less than a
- * straight line from the start of its cycle to its date asks for today.
+ * Cyclical capex (sinking funds): one that holds less than a straight line from
+ * the start of its cycle to its date asks for today.
  */
 export const detectSinkingFunds = (input: { summary: SinkingSummary }): OperationTodo[] =>
     input.summary.funds.flatMap(f => {
-        if (f.ended) return [{
-            key: `sinking-fund:${f.goalId}:ended`, kind: 'sinking-fund', goalId: f.goalId, urgency: 'info', view: 'summary',
-            title: `${f.name}: its cycle has ended`,
-            detail: `once paid, start the next cycle from its setup in Expense Planning → Capex (every ${f.years} year${f.years === 1 ? '' : 's'}, ${eur0(f.quota)} a year)`,
-        } as OperationTodo];
+        // Past its date the question is whether it was paid (detectPaidCapex).
+        if (f.ended) return [];
         if (f.behind < Math.max(SINKING_BEHIND_MIN, f.target * SINKING_BEHIND_SHARE)) return [];
         return [{
             key: `sinking-fund:${f.goalId}`, kind: 'sinking-fund', goalId: f.goalId, amount: -f.behind, urgency: 'info', view: 'summary',
@@ -766,7 +774,7 @@ export const addOperationRecord = (records: OperationRecord[], record: Operation
 
 const KINDS = new Set<OperationKind>([
     'prices', 'liquidity', 'broker-cash', 'pac', 'rebalance', 'capex-notes', 'capex-bond', 'virtual-bond', 'ynab-writeback', 'ynab-revalue', 'capex-sync', 'backup',
-    'goal-flows', 'relocation-queue', 'capex-match', 'price-history', 'bond-maturity', 'free-buy', 'capex-sell', 'sinking-fund', 'invest-plan',
+    'goal-flows', 'relocation-queue', 'capex-match', 'price-history', 'bond-maturity', 'free-buy', 'capex-sell', 'sinking-fund', 'invest-plan', 'wealth-plan', 'capex-paid',
 ]);
 
 export function normalizeOperations(raw: unknown): OperationRecord[] {
