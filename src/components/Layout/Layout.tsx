@@ -71,8 +71,10 @@ const menuStructure = [
   { label: '⚠️ Disclaimer', view: 'disclaimer' as const },
 ];
 
-// Desktop breakpoint: the mobile media query below stops at 768px.
-const DESKTOP_QUERY = '(min-width: 769px)';
+// The menu bar needs ~1330px to show every entry. Below that it would scroll
+// sideways and hide the last ones (phones in landscape, tablets), so the
+// hamburger panel takes over. Keep in sync with the media queries below.
+const DESKTOP_QUERY = '(min-width: 1366px)';
 
 const Layout: React.FC<LayoutProps> = ({ currentView, onNavigate, children }) => {
   const [isMenuOpen, setIsMenuOpen] = React.useState(false);
@@ -128,6 +130,16 @@ const Layout: React.FC<LayoutProps> = ({ currentView, onNavigate, children }) =>
     closeSubmenus();
   };
 
+  // The panel opens with the current page's group expanded, so where you are
+  // (and its sibling pages) is visible without hunting for it.
+  const togglePanel = () => {
+    if (!isMenuOpen) {
+      const current = menuStructure.find(m => 'items' in m && m.items?.some(sub => sub.view === currentView));
+      setExpandedMenus(current ? { [current.label]: true } : {});
+    }
+    setIsMenuOpen(!isMenuOpen);
+  };
+
   const toggleMenu = (label: string, toggle: HTMLElement) => {
     const willOpen = !expandedMenus[label];
     if (isDesktop && willOpen) {
@@ -149,8 +161,9 @@ const Layout: React.FC<LayoutProps> = ({ currentView, onNavigate, children }) =>
           </div>
           <button 
             className="hamburger-btn" 
-            onClick={() => setIsMenuOpen(!isMenuOpen)}
+            onClick={togglePanel}
             aria-label="Toggle menu"
+            aria-expanded={isMenuOpen}
           >
             <span className={`hamburger-icon ${isMenuOpen ? 'open' : ''}`}></span>
           </button>
@@ -164,6 +177,7 @@ const Layout: React.FC<LayoutProps> = ({ currentView, onNavigate, children }) =>
                   <button
                     className={`nav-group-toggle ${item.items.some(sub => sub.view === currentView) ? 'active' : ''}`}
                     onClick={e => toggleMenu(item.label, e.currentTarget)}
+                    aria-expanded={!!expandedMenus[item.label]}
                   >
                     {item.label}
                     <span className={`toggle-icon ${expandedMenus[item.label] ? 'open' : ''}`}>›</span>
@@ -385,7 +399,7 @@ const Layout: React.FC<LayoutProps> = ({ currentView, onNavigate, children }) =>
            and an absolute one gets clipped by that scroll container. Fixed
            positioning, anchored to coordinates measured from the toggle,
            escapes both. */
-        @media (min-width: 769px) {
+        @media (min-width: 1366px) {
           .nav-submenu {
             position: fixed;
             z-index: 1001;
@@ -497,7 +511,7 @@ const Layout: React.FC<LayoutProps> = ({ currentView, onNavigate, children }) =>
             padding: var(--space-6) var(--space-4);
         }
 
-        @media (max-width: 768px) {
+        @media (max-width: 1365px) {
           .layout {
             padding-top: 64px;
           }
@@ -532,10 +546,9 @@ const Layout: React.FC<LayoutProps> = ({ currentView, onNavigate, children }) =>
             display: none;
             flex-direction: column;
             width: 100%;
-            padding-top: var(--space-4);
-            gap: var(--space-2);
+            margin-top: var(--space-3);
+            gap: var(--space-1);
             overflow-x: hidden;
-            background: none;
           }
 
           .nav-link {
@@ -543,15 +556,34 @@ const Layout: React.FC<LayoutProps> = ({ currentView, onNavigate, children }) =>
             white-space: normal;
           }
 
+          /* The open panel covers the whole screen: pinned to both edges
+             rather than sized in vh, so the last entries never end up under
+             a phone's address bar, and the page doesn't peek out below. */
+          .layout.menu-open .navbar {
+            bottom: 0;
+          }
+
+          body:has(.layout.menu-open) {
+            overflow: hidden;
+          }
+
           .navbar-links.show {
             display: flex;
-            max-height: calc(100vh - 64px);
-            /* dvh tracks the iOS Safari collapsing address bar; vh above is
-               the fallback for older browsers */
-            max-height: calc(100dvh - 64px);
+            flex: 1;
+            min-height: 0;
+            padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom));
             overflow-y: auto;
             -webkit-overflow-scrolling: touch;
             overscroll-behavior: contain;
+            /* Same scroll shadows as the desktop bar, on the vertical axis. */
+            background:
+              linear-gradient(to bottom, var(--bg-surface) 30%, transparent),
+              linear-gradient(to top, var(--bg-surface) 30%, transparent) 0 100%,
+              radial-gradient(farthest-side at 50% 0, rgba(0, 0, 0, 0.45), transparent),
+              radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, 0.45), transparent) 0 100%;
+            background-repeat: no-repeat;
+            background-size: 100% 40px, 100% 40px, 100% 14px, 100% 14px;
+            background-attachment: local, local, scroll, scroll;
           }
 
           .nav-link {
@@ -582,6 +614,28 @@ const Layout: React.FC<LayoutProps> = ({ currentView, onNavigate, children }) =>
             padding: var(--space-2) var(--space-3);
           }
 
+          /* A table wider than the screen scrolls inside the page. Left to
+             widen the page itself, it also widened the fixed navbar, pushing
+             the hamburger and the menu partly off screen. Full-width pages are
+             left out: they scroll their own tables, and Transactions has a
+             sticky bar that must follow the page scroll. */
+          .content:not(.full-width) {
+            overflow-x: auto;
+          }
+        }
+
+        /* Room for two columns: a phone in landscape is short, so this keeps
+           most of the menu in view. */
+        @media (min-width: 640px) and (max-width: 1365px) {
+          .navbar-links.show {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            align-content: start;
+            column-gap: var(--space-4);
+          }
+        }
+
+        @media (max-width: 768px) {
           .content {
             padding: var(--space-4);
           }

@@ -8,6 +8,7 @@ import { checkYnabGuardBudget, checkYnabWriteTarget } from '../utils/ynabWriteGu
 import { executeMigration, executeReassignment, executeRevaluation, buildOrphanRelease, goalHeldUnits, goalsHoldingShares, rollbackWriteEntry, rollbackDependents, normalizeYnabWriteLog, normalizeYnabGoalQuotes, migratedBrokerIds, upsertWriteLogEntry, type MigrationPreview, type ReassignmentPreview, type RevaluationPreview, type YnabWriteApi } from '../utils/ynabWriteBack';
 import type { PortfolioTargetUnit } from '../types';
 import { resolveAmountTargets, derivePercentAllocations, sameAllocations } from '../utils/amountTargets';
+import { highWindowStart } from '../utils/purchaseTiming';
 import { appendDailySnapshot, upsertTickerHistory, mergeHistoryMaps, mergeLatestCloses, priceAtDetailed } from '../utils/priceHistory';
 import { alignForecastWithGoals, followGoalsInForecast, isToolGoal, linkGoalToCategory, makeToolGoal } from '../utils/toolGoals';
 import { payGoal, reopenGoal, undoPayment } from '../utils/paidGoals';
@@ -1916,14 +1917,16 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             if (!confirm.isConfirmed) return;
         }
 
-        // Backfill each asset from its first purchase date (server falls back
-        // to one year ago when a ticker has no Buy transaction).
+        // Backfill each asset from a year before its first purchase, so that even
+        // the first buy can be measured against the high that preceded it (see
+        // purchaseTiming.ts). The server falls back to one year ago when a ticker
+        // has no Buy transaction.
         const tokens = activeAssets.filter(a => !isVirtualBondTicker(a.ticker)).map(asset => {
             const setting = assetSettings.find(t => t.ticker === asset.ticker);
             const buyDates = transactions
                 .filter(t => t.ticker === asset.ticker && t.direction === 'Buy' && t.date)
                 .map(t => t.date.slice(0, 10));
-            const beginDate = buyDates.length > 0 ? buyDates.sort()[0] : undefined;
+            const beginDate = buyDates.length > 0 ? highWindowStart(buyDates.sort()[0]) : undefined;
             return {
                 isin: asset.ticker,
                 source: setting?.source || 'ETF',
@@ -2441,8 +2444,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             'IT0005534141': { price: 99.80, lastUpdated: timestamp, spreadPercent: 0.15, volatility: 1.8 } // BTP on the MOT (price per 100)
         };
 
-        // 5b. Price History — daily close series from each asset's first purchase
-        // to today, ending exactly at the current mock price so the Dashboard
+        // 5b. Price History — daily close series from a year before each asset's first
+        // purchase to today, ending exactly at the current mock price so the Dashboard
         // (which values non-clean tickers at the latest close) stays consistent
         // with the Performance net-worth chart. The long govt bond is marked
         // 'clean' (corso secco) to exercise the accrued-interest caveat badge.
@@ -2456,9 +2459,31 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             'COMETA-CRESCITA': { days: 180, start: 26.00, end: 28.40, vol: 0.003 },
             'IT0005534141': { days: 150, start: 98.60, end: 99.80, vol: 0.002 },
         };
+        // The year before the first purchase (what Update History fetches too):
+        // the price climbs to `peak` × start, then slides to the purchase price.
+        // It gives the demo buys near the high, on a dip and on a deep dip.
+        const LEAD_DAYS = 365;
+        const leadPeak: Record<string, number> = {
+            'IE00B4L5Y983': 1.16,
+            'IE00BKM4GZ66': 1.14,
+            'IE00B3RBWM25': 1.06,
+            'IE00BDBRDM35': 1.04,
+            'IE00B1FZS798': 1.12,
+            'LU0290358497': 1.0,
+            'IT0005534141': 1.03,
+        };
         const priceHistoryMap: PriceHistoryMap = {};
         for (const [ticker, cfg] of Object.entries(histConfig)) {
             const points: PricePoint[] = [];
+            const peak = leadPeak[ticker];
+            // No lead for the pension fund: it exercises the "not classified" buys.
+            for (let d = cfg.days + LEAD_DAYS; peak !== undefined && d > cfg.days; d--) {
+                const t = (cfg.days + LEAD_DAYS - d) / LEAD_DAYS; // 0..1 progress
+                const from = cfg.start * 0.97, top = cfg.start * peak;
+                const trend = t < 0.6 ? from + (top - from) * (t / 0.6) : top + (cfg.start - top) * ((t - 0.6) / 0.4);
+                const date = new Date(today - d * ONE_DAY).toISOString().split('T')[0];
+                points.push([date, Math.round(trend * 100) / 100]);
+            }
             for (let d = cfg.days; d >= 0; d--) {
                 const t = cfg.days === 0 ? 1 : (cfg.days - d) / cfg.days; // 0..1 progress
                 const trend = cfg.start + (cfg.end - cfg.start) * t;

@@ -430,6 +430,23 @@ async function scrollAndShoot(page, base) {
   if (assetScoped) {
     await sleep(900);
     await shot(page, 'performance_asset');
+    // The world ETF on its unit price over MAX: buys marked on the line,
+    // with the near-the-high / on-a-dip split below.
+    await page.evaluate(() => {
+      const sel = document.querySelector('select');
+      sel.value = [...sel.options].find((o) => o.value === 'a:IE00B4L5Y983')?.value ?? sel.value;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      for (const label of ['Unit price', 'MAX']) {
+        [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label)?.click();
+      }
+    });
+    await sleep(900);
+    await page.evaluate(() => document.querySelector('.apexcharts-canvas')?.scrollIntoView({ block: 'center' }));
+    await shot(page, 'performance_purchases');
+    await page.evaluate(() => {
+      window.scrollTo(0, 0);
+      [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '1Y')?.click();
+    });
     // back to Net Worth scope for the risk-metrics shot
     await page.evaluate(() => {
       const sel = document.querySelector('select');

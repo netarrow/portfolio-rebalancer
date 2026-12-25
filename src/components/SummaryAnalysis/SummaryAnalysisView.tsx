@@ -368,6 +368,7 @@ const SummaryAnalysisView: React.FC<Props> = ({ onNavigateToSettings, embedded }
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))', gap: '1.5rem', marginBottom: '1.5rem' }}>
                                 <div style={{ ...cardStyle, marginBottom: 0 }}>
                                     <h3 style={{ marginTop: 0, marginBottom: '0.75rem' }}>Monthly averages</h3>
+                                    <div style={{ overflowX: 'auto' }}>
                                     <table className="ea-table">
                                         <thead><tr><th>Line</th><th className="num">€ / month</th><th className="num">% of income</th></tr></thead>
                                         <tbody>
@@ -383,6 +384,7 @@ const SummaryAnalysisView: React.FC<Props> = ({ onNavigateToSettings, embedded }
                                             ))}
                                         </tbody>
                                     </table>
+                                    </div>
                                 </div>
                                 <div style={{ ...cardStyle, marginBottom: 0 }}>
                                     <h3 style={{ marginTop: 0, marginBottom: '0.75rem' }}>Ratios</h3>

@@ -5,7 +5,9 @@ import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useEcbDepositRates } from '../../hooks/useEcbDepositRates';
 import { getPortfolioValueSeries, getNetWorthSeries, getAssetPriceSeries, getCashFlowsByDate, getAssetDistributionFlows, computeTWR, computeXIRR, computeReturnStats, computeDrawdownAnalysis, type PortfolioScope } from '../../utils/performanceCalculations';
 import { buildPortfolioTree } from '../../utils/portfolioGroups';
+import { analyzePurchases, groupPurchasesByDay } from '../../utils/purchaseTiming';
 import ValueHistoryChart from './ValueHistoryChart';
+import PurchaseTimingPanel from './PurchaseTimingPanel';
 import AssetScopeToggles from '../Layout/AssetScopeToggles';
 import '../Dashboard/Dashboard.css';
 
@@ -45,6 +47,8 @@ const PerformanceView: React.FC = () => {
     const [includeDistributions, setIncludeDistributions] = useState(true);
     // Underwater (distance-from-peak) chart under the value chart.
     const [showUnderwater, setShowUnderwater] = useState(false);
+    // Buys marked on the value chart, coloured by how far below the high they were made.
+    const [showPurchases, setShowPurchases] = useState(true);
     // Annual risk-free rate (%) used for Sharpe; persisted locally.
     const [riskFreeRate, setRiskFreeRate] = useLocalStorage<number>('portfolio_risk_free_rate', 0);
     // Historical ECB deposit facility rate, for the Sharpe that follows the
@@ -199,6 +203,19 @@ const PerformanceView: React.FC = () => {
         return Array.from(tickers).sort();
     }, [isAssetScope, scopeIdSet, scopeTx, priceHistory]);
 
+    // Every buy of the scope within the charted dates, measured against the high
+    // the instrument itself had reached (see purchaseTiming.ts).
+    const purchases = useMemo(() => {
+        if (series.length === 0) return [];
+        const start = from ?? '';
+        return analyzePurchases(
+            scopeTx.filter(tx => (tx.date || '').slice(0, 10) >= start && (!scopeIdSet || (!!tx.portfolioId && scopeIdSet.has(tx.portfolioId)))),
+            priceHistory
+        );
+    }, [series.length, from, scopeTx, scopeIdSet, priceHistory]);
+    const purchaseDays = useMemo(() => groupPurchasesByDay(purchases), [purchases]);
+    const assetLabel = (ticker: string) => assetSettings.find(s => s.ticker.toUpperCase() === ticker)?.label || ticker;
+
     const firstValue = series[0]?.value ?? 0;
     const lastValue = series[series.length - 1]?.value ?? 0;
     const delta = lastValue - firstValue;
@@ -339,7 +356,7 @@ const PerformanceView: React.FC = () => {
                         No price history yet.
                     </p>
                     <p style={{ marginBottom: '1.5rem', fontSize: '0.9rem' }}>
-                        Backfill daily prices from each asset's first purchase date to unlock
+                        Backfill daily prices from a year before each asset's first purchase to unlock
                         performance charts. Regular price updates will then keep it growing day by day.
                     </p>
                     <button
@@ -477,6 +494,17 @@ const PerformanceView: React.FC = () => {
                     />
                     <span title="When on, coupons/dividends are credited as return on their pay date (total return). When off, only price movements count (price return).">
                         Total return (incl. coupons/dividends)
+                    </span>
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-secondary)', fontSize: '0.85rem', cursor: 'pointer' }}>
+                    <input
+                        type="checkbox"
+                        checked={showPurchases}
+                        onChange={e => setShowPurchases(e.target.checked)}
+                    />
+                    <span title="Marks every buy on the chart, coloured by how far below its 12-month high the asset was on that day">
+                        Show purchases
                     </span>
                 </label>
 
@@ -736,7 +764,8 @@ const PerformanceView: React.FC = () => {
                 </div>
             ) : (
                 <div style={{ background: 'var(--bg-card)', borderRadius: 'var(--radius-md)', padding: '1rem' }}>
-                    <ValueHistoryChart name={scopeLabel} series={series} height={420} digits={isUnitPrice ? 2 : 0} />
+                    <ValueHistoryChart name={scopeLabel} series={series} height={420} digits={isUnitPrice ? 2 : 0} purchases={showPurchases ? purchaseDays : undefined} />
+                    {showPurchases && purchases.length > 0 && <PurchaseTimingPanel purchases={purchases} assetLabel={assetLabel} />}
                 </div>
             )}
         </div>

@@ -211,7 +211,9 @@
 }
 
 /* ===== FORECAST VIEW ===== */
-@media (max-width: 768px) {
+/* Its two side columns take 600px: up to a tablet the results in the middle
+   had no room left and overflowed the page. */
+@media (max-width: 1100px) {
     .forecast-container {
         grid-template-columns: 1fr !important;
         gap: var(--space-4) !important;

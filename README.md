@@ -165,6 +165,7 @@ Historical net-worth and price charts, powered by the **daily price history** th
 - **Return toggle** — switch between **TWR** (Time-Weighted Return, strips out deposits/withdrawals), **MWR** (Money-Weighted Return, which on MAX matches the Dashboard's Total Appreciation) and **XIRR** — the annual internal rate of return on the dated flows: the starting value and the buys paid in, the sells (and, with *Total return* on, the coupons/dividends on their pay date) and the final value received, so each euro weighs for as long as it was invested. Over a range shorter than a year it says so, since a small gain compounds into a large yearly figure.
 - **Risk metrics** — flow-adjusted **annualised return**, **annualised volatility**, **Sharpe ratio** — both against a fixed risk-free rate you type in and against the **historical ECB deposit facility rate**, synced from the ECB Data Portal, so each period is judged against the rate in force at the time and only over the days actually invested — and **max drawdown**, all computed on the return stream net of deposits/withdrawals so a withdrawal never counts as a "loss". A **liquidity overlay** tracks uninvested sale proceeds, so the chart doesn't show fake crashes when you sell.
 - **Distance from peak** — a dedicated row measuring the scope against its **high-water mark** instead of against the invested capital: how far below the peak it sits **right now**, the gain (**% and €, at today's capital**) still needed to get back, the **days under water** (and the longest such stretch), and the **max drawdown** with its peak → trough → recovery dates. Built on the same flow-adjusted index as the other risk metrics, so new money paid in never sets a fake peak and a disinvestment never digs a fake drawdown. A toggle opens the **underwater chart**, the whole curve of distance-from-peak over time.
+- **Purchases on the chart** — every buy is marked on the line (toggle *Show purchases*) and coloured by how far the asset's close was, that day, below its own **highest close of the previous 12 months**: *near the high* (less than 2% below), *on a dip* (2–10%) or *on a deep dip* (10% or more). Below the chart, how much money went into each of the three, the average discount and the list of the buys. It follows the selected scope and range. Instruments that only ever rise, like overnight-rate funds, always read as near the high: pick a portfolio or a single asset to leave them out. A buy with fewer than 90 days of prices before it is *not classified* — run **Update History** once to download the year before each first purchase.
 - **Caveat badges** flag where history isn't directly comparable — e.g. bonds held at *corso secco* (clean price, no accrued interest), monthly-NAV sources, or assets with no history yet.
 
 ![Performance — risk metrics](screenshots/performance_risk_metrics.png)
@@ -176,6 +177,10 @@ Distance from the high-water mark, with the underwater curve open:
 Per-asset view, here a long-duration govt bond priced at *corso secco*:
 
 ![Performance — single asset](screenshots/performance_asset.png)
+
+Where the money went in, near the high or on a dip:
+
+![Performance — purchase timing](screenshots/performance_purchases.png)
 
 ### Summary
 
@@ -542,7 +547,7 @@ The control room for data, sync, price refresh and integrations.
 ![Settings — YNAB write guard](screenshots/settings_ynab_write_guard.png)
 
 - **Data Management** — JSON backup / restore (plaintext). The file carries exactly what the Azure sync carries — portfolios, transactions, targets, goals, virtual bonds, PAC plans, people, scope and planner settings, and every YNAB mapping, goal, write-back log and frozen share — and nothing local-only (credentials, price history, YNAB spending history). Restoring an older backup only replaces what that file carries: anything it predates (e.g. YNAB mappings in a pre-v7 file) keeps its current value instead of being wiped. With Azure sync on, the restored data also replaces the Azure copy a few seconds later — the restore dialog says so.
-- **Price History** — a *separate* backup for the daily price-history series; **Update History** backfills each asset from its first purchase date.
+- **Price History** — a *separate* backup for the daily price-history series; **Update History** backfills each asset from **a year before its first purchase**, so even the first buy can be compared with the high that preceded it.
 - **Cloud Sync (Azure)** — optional encrypted Blob sync: data is encrypted with AES-256-GCM in the browser before upload, so Azure only ever stores an opaque blob. With more than one device on the same copy, none ever replaces a newer version unasked: on opening, on coming back to the page and before every upload it checks the copy, and asks whether to restore it or replace it. Data that has not changed is not uploaded again.
 
 **Free Buy Promotions** — paste a broker's monthly list of commission-free ISINs (free text, ISINs are auto-detected) and pick the month and the broker running the promo:

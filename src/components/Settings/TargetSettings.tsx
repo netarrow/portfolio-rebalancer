@@ -872,7 +872,7 @@ const TargetSettings: React.FC<TargetSettingsProps> = ({ section = 'general' }) 
                     main backup above and from Azure sync: export/import it with its own JSON file.
                 </p>
                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginBottom: '1rem' }}>
-                    "Update History" backfills each asset from its first purchase date. Notes: MOT bonds are
+                    "Update History" backfills each asset from a year before its first purchase. Notes: MOT bonds are
                     stored as clean price (corso secco, no accrued interest), COMETA and ALIFOND have monthly
                     NAV points, CPRAM has no historical source and only accumulates from regular price updates.
                     FT Markets serves daily closes/NAVs for instruments the other sources don't list, such as
