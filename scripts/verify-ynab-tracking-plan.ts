@@ -5,6 +5,7 @@
 // Run with: npx esbuild scripts/verify-ynab-tracking-plan.ts --bundle --format=esm | node --input-type=module
 import type { AssetDefinition, Broker, Portfolio, Transaction, YnabGoal, YnabGoalAllocation, YnabTrackingConfig } from '../src/types';
 import { buildTrackingPlan, normalizeYnabTrackingConfig, withEntry, type TrackingAccountRef, type TrackingPlanInput } from '../src/utils/ynabTrackingPlan';
+import { buildReassignmentPreview, suggestReassignments } from '../src/utils/ynabWriteBack';
 import { checkYnabGuardBudget, checkYnabWriteTarget } from '../src/utils/ynabWriteGuard';
 
 let failures = 0;
@@ -207,6 +208,38 @@ check('malformed entries are dropped', normalizeYnabTrackingConfig({
 }), { brokerSources: { fin: 'acc-fin' }, destinationAccounts: {}, brokerInclusion: { kid: true } });
 check('nothing stored', normalizeYnabTrackingConfig(undefined), { brokerSources: {}, destinationAccounts: {} });
 check('withEntry sets and clears', [withEntry({ a: '1' }, 'b', '2'), withEntry({ a: '1' }, 'a', null)], [{ a: '1', b: '2' }, {}]);
+
+console.log('Horizon: only goals due soon leave the portfolio');
+{
+    const now = new Date(2026, 9, 15);
+    const dated = (dates: Record<string, string>) => base.goals.map(g => ({ ...g, targetDate: dates[g.id] }));
+    const values = (p: ReturnType<typeof buildTrackingPlan>) => Object.fromEntries(p.destinations.map(d => [d.key, d.value]));
+    const all = values(plan);
+    const dates = { 'g-bath': '2033-10-01', 'g-car': '2033-11-01' };
+    const near = buildTrackingPlan({ ...base, goals: dated(dates), horizonYears: 7, now });
+    check('at 7 years it has its own share', values(near)['goal:g-bath'], all['goal:g-bath']);
+    check('past 7 years, or undated, it has none', near.destinations.filter(d => d.kind === 'goal' && d.goalId !== 'g-bath').map(d => d.value).filter(v => v > 0), []);
+    check('what they leave stays in the plan', [near.balanced, near.totals.destinations], [plan.balanced, plan.totals.destinations]);
+    check('a longer horizon lets it out', values(buildTrackingPlan({ ...base, goals: dated(dates), horizonYears: 8, now }))['goal:g-car'], all['goal:g-car']);
+
+    // Already in YNAB from before: it goes back to its portfolio, and nothing goes in.
+    const ledger = [{ entryId: 'm', goalId: 'g-car', portfolioId: 'safe', brokerId: 'fin', ticker: 'GOVB', quantity: 10, cost: 1000 }];
+    const held = buildTrackingPlan({ ...base, allocations: base.allocations.filter(a => a.ynabGoalId === 'g-car'), goals: dated(dates), horizonYears: 7, now, migratedBrokerIds: ['fin'], goalQuotes: ledger });
+    const car = held.destinations.find(d => d.key === 'goal:g-car')!;
+    check('frozen shares of a far goal: still there, not wanted, tagged', [car.value, car.desiredValue, car.beyondHorizon], [1000, 0, true]);
+    const moves = suggestReassignments(held);
+    check('suggested back to its portfolio', moves, [{ fromKey: 'goal:g-car', toKey: 'portfolio:safe', amount: 1000 }]);
+    const into = buildReassignmentPreview({ plan: held, fromKey: 'portfolio:safe', toKey: 'goal:g-car', amount: 100, accounts: base.accounts ?? null, config, budgetId: 'budget', entryId: 'e', date: '2026-10-15' });
+    check('a move into it by hand is refused', into.blockers.some(b => b.includes('beyond the horizon')), true);
+
+    // A near goal on the whole portfolio does not swallow a far goal's share.
+    const alloc = (id: string, ynabGoalId: string, amount: number, whole?: boolean) => ({ id, ynabGoalId, portfolioId: 'safe', amount, ...(whole ? { whole } : {}) });
+    const whole = buildTrackingPlan({
+        ...base, goals: dated(dates), horizonYears: 7, now,
+        allocations: [alloc('w', 'g-bath', 4000, true), alloc('c', 'g-car', 1000)] as typeof base.allocations,
+    });
+    check('whole portfolio: the far share stays in the portfolio', [values(whole)['goal:g-bath'], values(whole)['portfolio:safe']], [4000, 1000]);
+}
 
 console.log('Write guard');
 const verdict = (v: { ok: boolean; reason?: string }) => v.ok ? 'ok' : v.reason;

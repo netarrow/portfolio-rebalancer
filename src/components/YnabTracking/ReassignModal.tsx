@@ -28,7 +28,7 @@ const ReassignModal: React.FC<Props> = ({ plan, accounts, format, initial, onClo
     const movable = (key: string) => plan.destinations.find(d => d.key === key)?.pieces
         .filter(p => migrated.has(p.brokerId)).reduce((s, p) => s + p.value, 0) ?? 0;
     const sources = plan.destinations.filter(d => SHARE_KINDS.has(d.kind) && movable(d.key) >= 0.01);
-    const targets = plan.destinations.filter(d => SHARE_KINDS.has(d.kind));
+    const targets = plan.destinations.filter(d => SHARE_KINDS.has(d.kind) && !d.beyondHorizon);
 
     const build = (fromKey: string, toKey: string, amount: number, newAccountName?: string) => buildReassignmentPreview({
         plan, fromKey, toKey, amount, accounts, config: ynabTrackingConfig, budgetId, entryId, date, newAccountName, log: ynabWriteLog,

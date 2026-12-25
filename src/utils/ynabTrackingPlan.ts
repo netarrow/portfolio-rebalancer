@@ -24,7 +24,10 @@
  *    each holding is worth, whichever broker holds it;
  *  - on the portfolio as a whole, from every holding of the portfolio, pro rata;
  *  - a holding never gives away more than it is worth: when its claims exceed
- *    it they are scaled down together, and the plan says so.
+ *    it they are scaled down together, and the plan says so;
+ *  - only a goal due within the horizon (Goal Pyramid, 7 years by default) takes
+ *    its share out: further out, or with no date, it stays on its portfolio's
+ *    account until the date gets near.
  * The share is then expressed in units of each holding (quantity and cost
  * basis), so the goal's value follows the market from here on.
  */
@@ -47,6 +50,7 @@ import { buildPortfolioTree } from './portfolioGroups';
 import { pinnedAllocationCoverage } from './goalAllocationCoverage';
 import { capitalGainsRate, resolveAssetClass } from './rebalanceCosts';
 import { checkYnabGuardBudget, checkYnabWriteTarget } from './ynabWriteGuard';
+import { withinHorizon } from './wealthPyramid';
 
 type MarketData = Record<string, { price: number; lastUpdated: string }>;
 
@@ -111,6 +115,8 @@ export interface TrackingDestination {
      * in YNAB: the account stays listed so they can be reassigned.
      */
     inactiveGoal?: 'archived' | 'removed';
+    /** Due beyond the horizon, or undated: its share belongs on its portfolio's account for now. */
+    beyondHorizon?: boolean;
     portfolioId?: string;     // root of the parent/child group
     memberNames?: string[];   // portfolios merged into it, root first
     memberIds?: string[];     // their ids, same order
@@ -268,6 +274,13 @@ export interface TrackingPlanInput {
      * are compared without it: the value is gross, the tax is a line apart.
      */
     taxLineAmounts?: Record<string, number>;
+    /**
+     * Only goals due within this many years get their share on an account of
+     * their own. Absent = every goal does, whatever its date.
+     */
+    horizonYears?: number;
+    /** Today, for the horizon. */
+    now?: Date;
 }
 
 export const quoteHoldingKey = (q: Pick<YnabGoalQuote, 'portfolioId' | 'brokerId' | 'ticker'>) =>
@@ -446,6 +459,17 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
         }
     }
 
+    // Too far away, or undated: its share stays on the portfolio's account.
+    // Dropped only now, so a `whole` allocation does not take it for free money.
+    const now = input.now ?? new Date();
+    const beyondHorizon = (goalId: string): boolean => {
+        const goal = goalById.get(goalId);
+        return !!goal && input.horizonYears !== undefined && !withinHorizon(goal.targetDate, now, input.horizonYears);
+    };
+    for (const byGoal of claims.values()) {
+        for (const goalId of [...byGoal.keys()]) if (beyondHorizon(goalId)) byGoal.delete(goalId);
+    }
+
     // Desired = what the allocations say (computed above). Actual = the same,
     // except at a migrated broker, where the frozen shares rule: the goal
     // accounts already hold them in YNAB, whatever the allocations say now.
@@ -618,6 +642,7 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
             baseName: name,
             goalId,
             ...(inactive ? { inactiveGoal: inactive } : {}),
+            ...(beyondHorizon(goalId) ? { beyondHorizon: true } : {}),
         }));
     };
     const portfolioDestination = (portfolioId: string) => {
@@ -684,6 +709,7 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
         if (!goal) continue;
         destination(key, () => ({
             key, kind: 'goal', accountName: `${TRACKING_PREFIX.goal} ${goal.name}`, baseName: goal.name, goalId: goal.id,
+            ...(beyondHorizon(goal.id) ? { beyondHorizon: true } : {}),
         }));
     }
 

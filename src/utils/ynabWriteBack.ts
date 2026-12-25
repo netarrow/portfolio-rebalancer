@@ -696,6 +696,7 @@ export function buildReassignmentPreview(input: ReassignmentInput): Reassignment
     if (!fromKind || !toKind) { blockers.push('Only capex and portfolio accounts hold shares that can be reassigned.'); return preview; }
     if (fromKey === toKey) blockers.push('Pick two different accounts.');
     if (fromKind === 'portfolio' && toKind === 'portfolio') blockers.push('Holdings belong to their own portfolio: move them to a capex instead.');
+    if (to.beyondHorizon) blockers.push(`${to.accountName} is due beyond the horizon, or has no date: its share stays on the portfolio's account until the date gets near.`);
 
     const available = from.pieces.filter(p => migrated.has(p.brokerId));
     const availableValue = available.reduce((s, p) => s + p.value, 0);

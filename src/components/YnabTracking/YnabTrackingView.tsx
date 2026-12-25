@@ -71,6 +71,7 @@ const YnabTrackingView: React.FC<{ onNavigateToYnab?: () => void; onNavigateToSe
         rollbackYnabWrite,
         releaseYnabOrphanShares,
         ynabWriting,
+        wealthPlanSettings: { horizonYears },
     } = usePortfolio();
     const [migrating, setMigrating] = useState<string | null>(null);
     const [reassigning, setReassigning] = useState<{ fromKey?: string; toKey?: string; amount?: number } | null>(null);
@@ -360,7 +361,7 @@ const YnabTrackingView: React.FC<{ onNavigateToYnab?: () => void; onNavigateToSe
                     )}
                 </div>
                 <p className="ytv-hint">
-                    Expected balance of each account: a capex's share of the holdings, what is left of each portfolio, the pension fund and the cash that stays at a type-B broker.
+                    Expected balance of each account: the share of the holdings of each capex due within {horizonYears} year{horizonYears === 1 ? '' : 's'} (the others stay in their portfolio), what is left of each portfolio, the pension fund and the cash that stays at a type-B broker.
                     Latent tax is the capital-gains tax on today's gain — it would be the uncleared part of the account.
                 </p>
                 {groupedDestinations.length === 0 && <div className="ytv-muted">No holdings to split yet.</div>}
@@ -379,6 +380,7 @@ const YnabTrackingView: React.FC<{ onNavigateToYnab?: () => void; onNavigateToSe
                                             <span className="ytv-name-text" title={d.accountName}>
                                                 {d.accountName}
                                                 {d.inactiveGoal && <span className="ytv-tag ytv-tag-inactive" title="The capex is gone from the tool but its YNAB account still holds investments: reassign them">{d.inactiveGoal}</span>}
+                                                {d.beyondHorizon && <span className="ytv-tag ytv-tag-inactive" title="Due beyond the horizon set in the Goal Pyramid, or with no date: its share stays on its portfolio's account until the date gets near">beyond horizon</span>}
                                             </span>
                                             <span className="ytv-muted ytv-small">
                                                 {d.memberNames && d.memberNames.length > 1 && <>{d.memberNames.join(' + ')} · </>}

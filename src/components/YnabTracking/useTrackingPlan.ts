@@ -17,6 +17,7 @@ export function useTrackingPlan(autoLoad = true) {
         ynabConfig, listYnabAccounts, portfolios, transactions, brokers, effectiveAssetSettings, marketData,
         ynabGoals, ynabGoalAllocations, virtualBonds, ynabAccountMappings, ynabTrackingConfig,
         ynabMigratedBrokerIds, ynabGoalQuotes, ynabWriteLog,
+        wealthPlanSettings: { horizonYears },
     } = usePortfolio();
 
     // The tool's latent-tax line in each account: balances are compared without it.
@@ -86,8 +87,9 @@ export function useTrackingPlan(autoLoad = true) {
         migratedBrokerIds: ynabMigratedBrokerIds,
         goalQuotes: ynabGoalQuotes,
         taxLineAmounts,
+        horizonYears,
     }), [portfolios, transactions, brokers, effectiveAssetSettings, marketData, goals, allocations,
-        virtualBonds, liquidityMappings, ynabTrackingConfig, accounts, ynabConfig?.budgetId, ynabMigratedBrokerIds, ynabGoalQuotes, taxLineAmounts]);
+        virtualBonds, liquidityMappings, ynabTrackingConfig, accounts, ynabConfig?.budgetId, ynabMigratedBrokerIds, ynabGoalQuotes, taxLineAmounts, horizonYears]);
 
     return { plan, accounts, loadAccounts, loading, error, loadedAt, liquidityMappings };
 }
