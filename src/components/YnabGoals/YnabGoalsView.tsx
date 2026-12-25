@@ -14,6 +14,8 @@ import { capexNotesOutOfDate, wantsInvestedTag } from '../../utils/ynabCapexNote
 import { useCapexSync } from '../YnabImport/useCapexSync';
 import { isToolGoal } from '../../utils/toolGoals';
 import GoalEditor from '../WealthPlan/GoalEditor';
+import { goalProximity, PROXIMITY_BANDS, type ProximityBand } from './goalProximity';
+import { LEVEL_COLOR } from '../WealthPlan/shared';
 import { buildGoalRow, formatCurrency, formatCurrencyExact } from './goalRows';
 import { useMaturityLadder } from './useMaturityLadder';
 
@@ -22,6 +24,11 @@ const MAX_WHERE_CHIPS = 2;
 
 const formatShortDate = (iso: string) =>
     new Date(iso).toLocaleDateString('en-IE', { year: 'numeric', month: 'short' });
+
+// The Goal Pyramid's colours: within the horizon is Security, beyond is Growth.
+const BAND_COLOR: Record<ProximityBand, string> = {
+    near: LEVEL_COLOR.security, far: LEVEL_COLOR.growth, undated: 'var(--text-muted)', closed: 'var(--text-muted)',
+};
 
 interface Props {
     /** Shown inside Expense Planning, which already carries the page title. */
@@ -41,6 +48,7 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
         virtualBonds,
         listYnabCategoryGroups,
         setYnabGoalsGroup,
+        wealthPlanSettings: { horizonYears },
     } = usePortfolio();
 
     // The YNAB category group the planned capex are read from. Picked here,
@@ -161,11 +169,27 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
         return [...ynabGoals]
             .sort((a, b) => {
                 if (!!a.archived !== !!b.archived) return a.archived ? 1 : -1;
-                return a.name.localeCompare(b.name);
+                return (a.targetDate ?? '9999').localeCompare(b.targetDate ?? '9999') || a.name.localeCompare(b.name);
             })
             .map(g => buildGoalRow(g, getYnabGoalAllocations(g.id), coveredBy));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [ynabGoals, ynabGoalAllocations, pinnedCoverage]);
+
+    // Nearest first, split at the horizon.
+    const sections = useMemo(() => {
+        const now = new Date();
+        const years = `${horizonYears} year${horizonYears === 1 ? '' : 's'}`;
+        const title: Record<ProximityBand, string> = { near: `Within ${years}`, far: `Beyond ${years}`, undated: 'No date', closed: 'Paid or archived' };
+        const placed = rows.map(row => ({ row, when: goalProximity(row.goal, now, horizonYears) }));
+        return PROXIMITY_BANDS.map(band => {
+            const items = placed.filter(i => i.when.band === band);
+            return {
+                band, title: title[band], items,
+                target: items.reduce((s, i) => s + i.row.target, 0),
+                gap: items.reduce((s, i) => s + i.row.gap, 0),
+            };
+        }).filter(s => s.items.length > 0);
+    }, [rows, horizonYears]);
 
     const unlinked = rows.filter(r => isToolGoal(r.goal) && !r.goal.archived);
 
@@ -291,7 +315,7 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
                 </div>
             )}
 
-            <div className="ygl-list" role="list">
+            <div className="ygl-list">
                 <div className="ygl-head" aria-hidden>
                     <span>Capex</span>
                     <span className="ygl-num">Cash (YNAB)</span>
@@ -301,126 +325,143 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
                     <span />
                 </div>
 
-                {rows.map(r => {
-                    const g = r.goal;
-                    const chips = r.allocations.slice(0, MAX_WHERE_CHIPS);
-                    const hidden = r.allocations.slice(MAX_WHERE_CHIPS);
-                    const openSetup = () => setSetupGoalId(g.id);
-                    return (
-                        <div
-                            key={g.id}
-                            role="listitem"
-                            className={`ygl-row${g.archived ? ' ygl-row-archived' : ''}`}
-                            onClick={openSetup}
-                        >
-                            <div className="ygl-cell ygl-name">
-                                <span className="ygl-name-text" title={g.name}>{g.name}</span>
-                                <span className="ygl-name-sub">
-                                    {g.targetAmount != null && <>{formatCurrency(g.targetAmount, currencyIso)}</>}
-                                    {g.targetAmount != null && g.targetDate && <span className="dot-sep">·</span>}
-                                    {g.targetDate && <>{formatShortDate(g.targetDate)}{r.monthsRemaining != null && ` (${r.monthsRemaining}m)`}</>}
-                                    {isToolGoal(g) && !g.archived && (ynabConfig
-                                        ? <span className="badge badge-warn" title="Created in the app, no YNAB category yet: open its Setup to link it">not linked</span>
-                                        : <span className="badge badge-info" title="Created in the app">in app</span>)}
-                                    {g.paidAt ? <span className="badge badge-info">paid {formatShortDate(g.paidAt)}</span> : g.archived && <span className="badge badge-warn">archived</span>}
-                                    {writebackByGoal.has(g.id) && (
+                {sections.map(section => (
+                    <section key={section.band} className="ygl-section" style={{ '--band': BAND_COLOR[section.band] } as React.CSSProperties} aria-label={section.title}>
+                        <div className="ygl-section-head">
+                            <span><i className="goal-dot" style={{ background: 'var(--band)' }} /><strong>{section.title}</strong> · {section.items.length} capex</span>
+                            {section.band !== 'closed' && (
+                                <span className="ygl-section-sum">
+                                    {formatCurrency(section.target, currencyIso)}
+                                    {section.gap > 0.5 && <> · <span className="ygl-gap">{formatCurrency(section.gap, currencyIso)} to go</span></>}
+                                </span>
+                            )}
+                        </div>
+                        <div role="list">
+                    {section.items.map(({ row: r, when }) => {
+                        const g = r.goal;
+                        const chips = r.allocations.slice(0, MAX_WHERE_CHIPS);
+                        const hidden = r.allocations.slice(MAX_WHERE_CHIPS);
+                        const openSetup = () => setSetupGoalId(g.id);
+                        return (
+                            <div
+                                key={g.id}
+                                role="listitem"
+                                className={`ygl-row${g.archived ? ' ygl-row-archived' : ''}`}
+                                style={{ '--near': `${when.strength}%` } as React.CSSProperties}
+                                onClick={openSetup}
+                            >
+                                <div className="ygl-cell ygl-name">
+                                    <span className="ygl-name-text" title={g.name}>{g.name}</span>
+                                    <span className="ygl-name-sub">
+                                        {g.targetAmount != null && <>{formatCurrency(g.targetAmount, currencyIso)}</>}
+                                        {g.targetAmount != null && g.targetDate && <span className="dot-sep">·</span>}
+                                        {g.targetDate && <>{formatShortDate(g.targetDate)}</>}
+                                        {when.text && <span className={`ygl-when${when.overdue ? ' is-overdue' : ''}`}>{when.text}</span>}
+                                        {isToolGoal(g) && !g.archived && (ynabConfig
+                                            ? <span className="badge badge-warn" title="Created in the app, no YNAB category yet: open its Setup to link it">not linked</span>
+                                            : <span className="badge badge-info" title="Created in the app">in app</span>)}
+                                        {g.paidAt ? <span className="badge badge-info">paid {formatShortDate(g.paidAt)}</span> : g.archived && <span className="badge badge-warn">archived</span>}
+                                        {writebackByGoal.has(g.id) && (
+                                            <button
+                                                type="button"
+                                                className="ygl-wb-chip"
+                                                onClick={e => { e.stopPropagation(); setSyncFocus(g.id); }}
+                                                title="Its YNAB account does not hold what its allocations ask: update the Writeback"
+                                            >
+                                                YNAB ⇄ {formatCurrency(writebackByGoal.get(g.id)!, currencyIso)}
+                                            </button>
+                                        )}
+                                        {g.goalType && g.goalType !== 'MF' && (
+                                            <span className="ygl-flag" title={`YNAB goal type is ${g.goalType}: switch to MF to avoid underfunded warnings`}>⚠</span>
+                                        )}
+                                    </span>
+                                </div>
+
+                                <div className="ygl-cell ygl-num ygl-cash">
+                                    <span className="ygl-mlabel"><i className="goal-dot goal-dot-cash" /> Cash</span>
+                                    {formatCurrencyExact(r.cash, currencyIso)}
+                                </div>
+
+                                <div className="ygl-cell ygl-num ygl-invested">
+                                    <span className="ygl-mlabel"><i className="goal-dot goal-dot-invest" /> Invested</span>
+                                    {r.invested > 0 ? formatCurrencyExact(r.invested, currencyIso) : <span className="ygl-muted">—</span>}
+                                </div>
+
+                                <div className="ygl-cell ygl-where">
+                                    {r.allocations.length === 0 ? (
+                                        <span className="ygl-muted">Not invested</span>
+                                    ) : (
+                                        <>
+                                            {chips.map(a => {
+                                                const label = allocationLabel(a);
+                                                const text = label.row ? `${label.portfolio} › ${label.row}` : label.portfolio;
+                                                return (
+                                                    <span key={a.id} className="ygl-chip" title={`${text}: ${formatCurrencyExact(coveredBy(a), currencyIso)}`}>
+                                                        {text}
+                                                    </span>
+                                                );
+                                            })}
+                                            {hidden.length > 0 && (
+                                                <span
+                                                    className="ygl-chip ygl-chip-more"
+                                                    title={hidden.map(a => {
+                                                        const label = allocationLabel(a);
+                                                        return `${label.row ? `${label.portfolio} › ${label.row}` : label.portfolio}: ${formatCurrencyExact(coveredBy(a), currencyIso)}`;
+                                                    }).join('\n')}
+                                                >+{hidden.length}</span>
+                                            )}
+                                        </>
+                                    )}
+                                </div>
+
+                                <div className="ygl-cell ygl-progress">
+                                    {r.target > 0 ? (
+                                        <>
+                                            <div className="ygl-progress-top">
+                                                <span className="ygl-pct">{r.progressPct.toFixed(0)}%</span>
+                                                <span className={r.gap > 0 ? 'ygl-gap' : 'ygl-done'}>
+                                                    {r.gap > 0 ? `${formatCurrency(r.gap, currencyIso)} to go` : 'reached'}
+                                                </span>
+                                            </div>
+                                            <div className="goal-bar" title={`Cash ${formatCurrencyExact(r.cash, currencyIso)} · Invested ${formatCurrencyExact(r.invested, currencyIso)}`}>
+                                                <div className="goal-bar-cash" style={{ width: `${r.cashSegment}%` }} />
+                                                <div className="goal-bar-invest" style={{ width: `${r.investSegment}%` }} />
+                                            </div>
+                                            <BondMatchLine m={bondMatchOf(g.id)} iso={currencyIso} onSearch={() => setBondGoalId(g.id)} />
+                                        </>
+                                    ) : (
+                                        <span className="ygl-muted">No target</span>
+                                    )}
+                                </div>
+
+                                <div className="ygl-cell ygl-action">
+                                    {!g.archived && (
                                         <button
                                             type="button"
-                                            className="ygl-wb-chip"
-                                            onClick={e => { e.stopPropagation(); setSyncFocus(g.id); }}
-                                            title="Its YNAB account does not hold what its allocations ask: update the Writeback"
+                                            className="ygl-setup ygl-bond"
+                                            onClick={e => { e.stopPropagation(); setBondGoalId(g.id); }}
+                                            aria-label={`Find a bond for ${g.name}`}
+                                            title={g.targetDate ? `Find a bond maturing before ${g.targetDate}` : 'Set a target date to look for a bond'}
                                         >
-                                            YNAB ⇄ {formatCurrency(writebackByGoal.get(g.id)!, currencyIso)}
+                                            <span aria-hidden>🔎</span><span className="ygl-setup-text">Bond</span>
                                         </button>
                                     )}
-                                    {g.goalType && g.goalType !== 'MF' && (
-                                        <span className="ygl-flag" title={`YNAB goal type is ${g.goalType}: switch to MF to avoid underfunded warnings`}>⚠</span>
-                                    )}
-                                </span>
-                            </div>
-
-                            <div className="ygl-cell ygl-num ygl-cash">
-                                <span className="ygl-mlabel"><i className="goal-dot goal-dot-cash" /> Cash</span>
-                                {formatCurrencyExact(r.cash, currencyIso)}
-                            </div>
-
-                            <div className="ygl-cell ygl-num ygl-invested">
-                                <span className="ygl-mlabel"><i className="goal-dot goal-dot-invest" /> Invested</span>
-                                {r.invested > 0 ? formatCurrencyExact(r.invested, currencyIso) : <span className="ygl-muted">—</span>}
-                            </div>
-
-                            <div className="ygl-cell ygl-where">
-                                {r.allocations.length === 0 ? (
-                                    <span className="ygl-muted">Not invested</span>
-                                ) : (
-                                    <>
-                                        {chips.map(a => {
-                                            const label = allocationLabel(a);
-                                            const text = label.row ? `${label.portfolio} › ${label.row}` : label.portfolio;
-                                            return (
-                                                <span key={a.id} className="ygl-chip" title={`${text}: ${formatCurrencyExact(coveredBy(a), currencyIso)}`}>
-                                                    {text}
-                                                </span>
-                                            );
-                                        })}
-                                        {hidden.length > 0 && (
-                                            <span
-                                                className="ygl-chip ygl-chip-more"
-                                                title={hidden.map(a => {
-                                                    const label = allocationLabel(a);
-                                                    return `${label.row ? `${label.portfolio} › ${label.row}` : label.portfolio}: ${formatCurrencyExact(coveredBy(a), currencyIso)}`;
-                                                }).join('\n')}
-                                            >+{hidden.length}</span>
-                                        )}
-                                    </>
-                                )}
-                            </div>
-
-                            <div className="ygl-cell ygl-progress">
-                                {r.target > 0 ? (
-                                    <>
-                                        <div className="ygl-progress-top">
-                                            <span className="ygl-pct">{r.progressPct.toFixed(0)}%</span>
-                                            <span className={r.gap > 0 ? 'ygl-gap' : 'ygl-done'}>
-                                                {r.gap > 0 ? `${formatCurrency(r.gap, currencyIso)} to go` : 'reached'}
-                                            </span>
-                                        </div>
-                                        <div className="goal-bar" title={`Cash ${formatCurrencyExact(r.cash, currencyIso)} · Invested ${formatCurrencyExact(r.invested, currencyIso)}`}>
-                                            <div className="goal-bar-cash" style={{ width: `${r.cashSegment}%` }} />
-                                            <div className="goal-bar-invest" style={{ width: `${r.investSegment}%` }} />
-                                        </div>
-                                        <BondMatchLine m={bondMatchOf(g.id)} iso={currencyIso} onSearch={() => setBondGoalId(g.id)} />
-                                    </>
-                                ) : (
-                                    <span className="ygl-muted">No target</span>
-                                )}
-                            </div>
-
-                            <div className="ygl-cell ygl-action">
-                                {!g.archived && (
                                     <button
                                         type="button"
-                                        className="ygl-setup ygl-bond"
-                                        onClick={e => { e.stopPropagation(); setBondGoalId(g.id); }}
-                                        aria-label={`Find a bond for ${g.name}`}
-                                        title={g.targetDate ? `Find a bond maturing before ${g.targetDate}` : 'Set a target date to look for a bond'}
+                                        className="ygl-setup"
+                                        onClick={e => { e.stopPropagation(); openSetup(); }}
+                                        aria-label={`Open setup of ${g.name}`}
+                                        title="Capex setup"
                                     >
-                                        <span aria-hidden>🔎</span><span className="ygl-setup-text">Bond</span>
+                                        <span aria-hidden>⚙</span><span className="ygl-setup-text">Setup</span>
                                     </button>
-                                )}
-                                <button
-                                    type="button"
-                                    className="ygl-setup"
-                                    onClick={e => { e.stopPropagation(); openSetup(); }}
-                                    aria-label={`Open setup of ${g.name}`}
-                                    title="Capex setup"
-                                >
-                                    <span aria-hidden>⚙</span><span className="ygl-setup-text">Setup</span>
-                                </button>
+                                </div>
                             </div>
+                        );
+                    })}
                         </div>
-                    );
-                })}
+                    </section>
+                ))}
             </div>
 
             {notesOpen && <CapexNotesModal tagOf={tagOf} onClose={() => setNotesOpen(false)} />}
@@ -535,7 +576,17 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
                     cursor: pointer;
                     transition: background 0.12s ease;
                 }
-                .ygl-row:last-child { border-bottom: none; }
+                .ygl-section:last-child .ygl-row:last-child { border-bottom: none; }
+                /* The closer the date, the stronger the colour of its section. */
+                .ygl-row { --tone: color-mix(in srgb, var(--band) var(--near), transparent); box-shadow: inset 5px 0 0 var(--tone); }
+                .ygl-section-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1) var(--space-3);
+                    padding: var(--space-2) var(--space-4); font-size: 0.8rem; color: var(--text-secondary);
+                    background: color-mix(in srgb, var(--band) 12%, transparent); border-bottom: 1px solid var(--bg-surface); }
+                .ygl-section-head strong { color: var(--text-primary); }
+                .ygl-section-sum { font-variant-numeric: tabular-nums; }
+                .ygl-when { margin-left: 0.3rem; padding: 0.05rem 0.5rem; border-radius: 999px; font-weight: 600; color: var(--text-primary);
+                    background: color-mix(in srgb, var(--tone) 45%, transparent); white-space: nowrap; }
+                .ygl-when.is-overdue { background: color-mix(in srgb, var(--color-danger) 40%, transparent); }
                 .ygl-row:hover { background: rgba(148, 163, 184, 0.06); }
                 .ygl-row-archived { opacity: 0.55; }
 
