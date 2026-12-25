@@ -1,5 +1,5 @@
 import type { PlannedForecastExpense, YnabGoal, YnabGoalAllocation, YnabMonthSnapshot } from '../types';
-import { nextCycle } from './sinkingFunds';
+import { addYears, cycleStart, nextCycle } from './sinkingFunds';
 import type { SpendingAnalysis } from './spendingAnalysis';
 
 /**
@@ -53,9 +53,26 @@ export const staysPaid = (existing: YnabGoal | null, date: string | null): boole
 export const goalSpending = (history: YnabMonthSnapshot[], goalId: string): number =>
     round(Math.max(0, history.reduce((s, m) => s - (m.categories.find(c => c.categoryId === goalId)?.activityMilliunits ?? 0) / 1000, 0)));
 
-/** A cyclical goal paid before: only the months after that payment can be the next one. */
-const sinceLastPayment = (history: YnabMonthSnapshot[], goal: YnabGoal) =>
-    goal.lastPayment ? history.filter(m => m.month.slice(0, 7) > goal.lastPayment!.paidAt.slice(0, 7)) : history;
+/** Months after a recorded payment in which its money may still leave the category (a card, a late entry). */
+const PAYMENT_LAG_MONTHS = 1;
+/** With no payment recorded, how late the previous purchase may be on its date (at most a quarter of the cycle). */
+const LATE_PURCHASE_MONTHS = 3;
+
+/**
+ * The months that can hold the purchase of the current cycle. A cyclical goal
+ * may have moved on without its payment being recorded (its date edited, here
+ * or in YNAB): what was spent around the start of the cycle paid the one before.
+ */
+const monthsOfCycle = (history: YnabMonthSnapshot[], goal: YnabGoal) => {
+    const paid = goal.lastPayment?.paidAt.slice(0, 10);
+    // The date less the cycle too: a stored start stays behind when only the date is moved on.
+    const start = [cycleStart(goal), cycleStart({ targetDate: goal.targetDate, cycle: goal.cycle && { ...goal.cycle, startDate: undefined } }), paid]
+        .filter((d): d is string => !!d).sort().at(-1);
+    if (!start) return history;
+    const lag = start === paid ? PAYMENT_LAG_MONTHS : Math.min(LATE_PURCHASE_MONTHS, Math.floor((goal.cycle?.years ?? 0) * 3));
+    const last = addYears(start, lag / 12).slice(0, 7);
+    return history.filter(m => m.month.slice(0, 7) > last);
+};
 
 /** Share of the target that, once out of the category, reads as the purchase. */
 export const PAID_SHARE = 0.9;
@@ -76,7 +93,7 @@ export const paidHints = (input: {
     .filter(g => !g.archived && (g.targetAmount ?? 0) > 0)
     .flatMap((goal): PaidHint[] => {
         const invested = input.allocations.filter(a => a.ynabGoalId === goal.id).reduce((s, a) => s + a.amount, 0);
-        const spent = round(goalSpending(sinceLastPayment(input.historyOf(goal.ynabBudgetId), goal), goal.id) - invested);
+        const spent = round(goalSpending(monthsOfCycle(input.historyOf(goal.ynabBudgetId), goal), goal.id) - invested);
         if (spent >= goal.targetAmount! * PAID_SHARE) return [{ goal, reason: 'spent', spent }];
         return goal.targetDate && goal.targetDate.slice(0, 10) < input.today ? [{ goal, reason: 'date-passed' }] : [];
     });

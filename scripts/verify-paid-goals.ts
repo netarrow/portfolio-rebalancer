@@ -109,6 +109,17 @@ const month = (m: string, budgeted: number, spent: number): YnabMonthSnapshot =>
     const spentHistory = [month('2030-06-01', 0, 6000)];
     const ask = (g: YnabGoal, h: YnabMonthSnapshot[]) => paidHints({ goals: [g], allocations: [], historyOf: () => h, today: TODAY }).length;
     eq('asked once: that payment is not read again', [ask(boiler, spentHistory), ask(next, spentHistory)], [1, 0]);
+    // Moved on to the next cycle with no payment recorded (its date edited, or renewed).
+    const rolled = { ...boiler, targetDate: '2035-05-01' };
+    eq('rolled by its date alone: the old purchase is not read again', ask(rolled, [month('2030-05-01', 0, 6500)]), 0);
+    eq('renewed, start of the cycle stored: same', ask({ ...rolled, cycle: { ...boiler.cycle!, startDate: '2030-05-01' } }, [month('2030-04-01', 0, 6500)]), 0);
+    eq('an older start or payment stored, then the date moved on: same', [
+        ask({ ...rolled, cycle: { ...boiler.cycle!, startDate: '2025-05-01' } }, [month('2030-05-01', 0, 6500)]),
+        ask({ ...rolled, lastPayment: { paidAt: '2025-05-01', targetSource: 'parsed-name', cycle: boiler.cycle!, allocations: [] } }, [month('2030-05-01', 0, 6500)]),
+    ], [0, 0]);
+    eq('bought up to three months late: still the old one', ask(rolled, [month('2030-08-01', 0, 6500)]), 0);
+    eq('later than that: the new one', ask(rolled, [month('2030-09-01', 0, 6500)]), 1);
+    eq('paid one month, out of YNAB the next: not asked again', ask(next, [month('2030-07-01', 0, 6500)]), 0);
     eq('the next payment is', ask(next, [...spentHistory, month('2030-09-01', 0, 6500)]), 1);
 
     // Plan: 6,000 due Dec 2030, back every 2 years; 20,000 far away; 1,000 a month.
