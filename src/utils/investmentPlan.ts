@@ -8,7 +8,8 @@
  *     covered it takes everything.
  *  2. SECURITY   — each dated capex up to what its saving plan asks for by now,
  *     nearest date first; the ones past the cash horizon are bought as bonds,
- *     in whole lots.
+ *     in whole lots. One due beyond the Goal Pyramid horizon (7 years) waits:
+ *     its money belongs to growth until the date gets near.
  *  3. GROWTH     — the rest, over the growth groups, parent and children
  *     brought toward the configured ratio on the value AFTER the purchase.
  *
@@ -43,12 +44,15 @@ import { splitGroupAmount } from './mergedPortfolioView';
 import { generateInstalments } from './pacSchedule';
 import { parsePrbLine } from './ynabGoalParser';
 import { goalRequirement, type SecurityBufferReport } from './securityBuffer';
+import { withinHorizon } from './wealthPyramid';
 
 export interface InvestmentPlanRules {
     /** Years over which a capex with no cycle is saved up: nothing is asked for before. */
     savingYears: number;
     /** A capex due within this many months stays cash: no bond. */
     cashMonths: number;
+    /** A capex due beyond this many years gets no money nor bond yet; absent = any date. */
+    horizonYears?: number;
     /** Bond lot, €. */
     lot: number;
     /** Past the nearest capex (or before its saving years), top the cash up to a whole lot only when at most this much is missing, €. */
@@ -278,7 +282,8 @@ export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan 
 
     // ── 2. Security ────────────────────────────────────────────────────
     const base = left;
-    const open = input.capex.filter(c => c.target > 0 && c.date).map(c => {
+    const open = input.capex.filter(c => c.target > 0 && c.date
+        && (rules.horizonYears === undefined || withinHorizon(c.date, input.now, rules.horizonYears))).map(c => {
         const req = goalRequirement({ id: c.goalId, name: c.name, amount: c.target, targetDate: c.date, cycleYears: c.cycleYears ?? rules.savingYears, funded: c.funded }, input.now);
         const form: CapexPlan['form'] = req.yearsLeft * 12 <= rules.cashMonths ? 'cash' : 'bond';
         return { c, yearsLeft: req.yearsLeft, form, quota: round(Math.max(0, req.required - c.funded)), given: 0, boost: 0, noBoost: undefined as NoBoostReason | undefined };

@@ -19,6 +19,7 @@ export const useInvestmentPlan = (now: Date): InvestmentPlanData => {
     const {
         portfolios, scopedTransactions, scopedBrokers, assetSettings, effectiveAssetSettings, marketData,
         ynabGoals, ynabGoalAllocations, virtualBonds, pacPlans, pacExecutions,
+        wealthPlanSettings: { horizonYears },
     } = usePortfolio();
     const { report } = useSecurityBuffer();
     const { cashPlan, fundPortfolioIds } = useExpensePlanningTargets();
@@ -40,9 +41,9 @@ export const useInvestmentPlan = (now: Date): InvestmentPlanData => {
                 .reduce((s, t) => s + (t.direction === 'Sell' ? -1 : 1) * t.amount * t.price, 0),
             pacPlans, pacExecutions,
             priceOf: t => marketData[t]?.price ?? marketData[t.toUpperCase()]?.price ?? 0,
-            now,
+            now, rules: { horizonYears },
         });
         return { input, warnings, plan: buildInvestmentPlan(input) };
     }, [portfolios, scopedTransactions, scopedBrokers, assetSettings, effectiveAssetSettings, marketData, ynabGoals, ynabGoalAllocations,
-        virtualBonds, pacPlans, pacExecutions, report, cashPlan, fundPortfolioIds, now]);
+        virtualBonds, pacPlans, pacExecutions, report, cashPlan, fundPortfolioIds, horizonYears, now]);
 };

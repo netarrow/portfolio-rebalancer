@@ -2,6 +2,7 @@ import type { AssetDefinition, Portfolio, PyramidRole, VirtualBond, YnabGoal, Yn
 import { getVirtualBondId, isVirtualBondTicker } from '../types';
 import { maturityFromLabel, type GoalLadder } from './maturityLadder';
 import { isGroupKey } from './portfolioCalculations';
+import { withinHorizon } from './wealthPyramid';
 
 /**
  * Whether a planned capex still has to be tied to a precise product. An
@@ -12,7 +13,8 @@ import { isGroupKey } from './portfolioCalculations';
  * bond maturing too late, still has to be tied to a product: that part is
  * flagged for a bond search. What is assigned to a portfolio that is not one
  * for capex bonds (a growth one, say) is a choice already made too: that
- * portfolio pays it, no bond to search. What is not invested yet (saved as cash in YNAB,
+ * portfolio pays it, no bond to search. Nor is there one for a capex due beyond
+ * the Goal Pyramid horizon: its bond is proposed once the date gets near. What is not invested yet (saved as cash in YNAB,
  * or not funded) waits.
  */
 export interface CapexBond {
@@ -64,6 +66,16 @@ export const capexBondPortfolioIds = (portfolios: Portfolio[], roles: Record<str
     return ids.length > 0 ? new Set(ids) : undefined;
 };
 
+/** When a capex gets a bond at all. */
+export interface CapexBondRules {
+    /** See capexBondPortfolioIds; absent = every portfolio. */
+    portfolioIds?: Set<string>;
+    /** Only for a capex due within this many years; absent = any date. */
+    horizonYears?: number;
+    /** Today, for the horizon. */
+    now?: Date;
+}
+
 export const capexBondMatch = (
     goal: YnabGoal,
     allocations: YnabGoalAllocation[],
@@ -76,8 +88,7 @@ export const capexBondMatch = (
      * ready in time) still needs a bond.
      */
     ladder?: GoalLadder,
-    /** See capexBondPortfolioIds; absent = every portfolio. */
-    bondPortfolioIds?: Set<string>,
+    rules: CapexBondRules = {},
 ): CapexBondMatch => {
     const defByTicker = new Map(assetDefs.map(d => [d.ticker.toUpperCase(), d]));
     const date = goal.targetDate?.slice(0, 10);
@@ -86,7 +97,7 @@ export const capexBondMatch = (
     let pinned = 0;
     let elsewhere = 0;
     const lateBondPortfolios: string[] = [];
-    const forBonds = (portfolioId: string) => !bondPortfolioIds || bondPortfolioIds.has(portfolioId);
+    const forBonds = (portfolioId: string) => !rules.portfolioIds || rules.portfolioIds.has(portfolioId);
     allocations.filter(a => a.ynabGoalId === goal.id && a.amount > 0).forEach(a => {
         const ticker = a.ticker;
         if (ticker && isVirtualBondTicker(ticker)) {
@@ -128,6 +139,7 @@ export const capexBondMatch = (
             + Object.entries(ladder.missingByPortfolio).reduce((s, [id, v]) => s + (counts(id) ? v : 0), 0);
         toMatch = Math.min(toMatch, notReady);
     }
+    if (rules.horizonYears !== undefined && !withinHorizon(date, rules.now ?? new Date(), rules.horizonYears)) toMatch = 0;
     toMatch = round(toMatch);
     return { bonds, generic: round(generic), pinned: round(pinned), elsewhere: round(elsewhere), toMatch, uncovered: round(uncovered), readyInTime: round(readyInTime), needsSearch: !goal.archived && !!date && toMatch > 0.5 };
 };

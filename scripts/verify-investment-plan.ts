@@ -191,6 +191,17 @@ const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, por
     eq('assigned elsewhere in part: only the rest', [part.capex[0].amount, part.capex[0].toSearch], [3000, 3000]);
 }
 
+// ── Beyond the horizon: no money, no bond, until the date gets near ─────
+{
+    // Every 12 years, so its saving has already started; 3,000 in cash.
+    const far = (date: string, rules?: InvestmentPlanInput['rules']) =>
+        run(`far ${date}`, base({ capex: [capex({ date, cycleYears: 12, funded: 3000, cash: 3000 })], rules }));
+    const out = far('2036-01-01', { horizonYears: 7 });
+    eq('10 years away: all to growth, no bond', [out.totals.security, out.totals.growth, out.capex.length], [0, 12000, 0]);
+    eq('7 years away: bonds start', far('2033-01-01', { horizonYears: 7 }).capex[0].toSearch > 0, true);
+    eq('no horizon: as before', far('2036-01-01').capex[0].toSearch > 0, true);
+}
+
 // ── Figures typed by hand ──────────────────────────────────────────────
 {
     const c = capex({ date: '2029-01-01' });

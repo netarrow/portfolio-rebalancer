@@ -79,16 +79,24 @@ const bondHomes = capexBondPortfolioIds([{ id: 'p', name: 'Bonds' }, { id: 'eur'
 check('bond portfolios: GOAL role or € targets', [...bondHomes!], ['p', 'eur']);
 check('none set: any portfolio', capexBondPortfolioIds([{ id: 'core', name: 'Core' }], { core: 'growth' }), undefined);
 const inCore = (goalId: string, amount: number, ticker?: string) => ({ ...alloc(goalId, amount, ticker), id: `${goalId}-core`, portfolioId: 'core' });
-const away = capexBondMatch(goal('L', 5000, '2028-06-01'), [inCore('L', 5000)], defs, vbs, undefined, bondHomes);
+const away = capexBondMatch(goal('L', 5000, '2028-06-01'), [inCore('L', 5000)], defs, vbs, undefined, { portfolioIds: bondHomes });
 check('assigned to another portfolio: no search', [away.elsewhere, away.generic, away.toMatch, away.needsSearch], [5000, 0, 0, false]);
-const both = capexBondMatch(goal('M', 5000, '2028-06-01'), [inCore('M', 3000), alloc('M', 4000)], defs, vbs, undefined, bondHomes);
+const both = capexBondMatch(goal('M', 5000, '2028-06-01'), [inCore('M', 3000), alloc('M', 4000)], defs, vbs, undefined, { portfolioIds: bondHomes });
 check('partly elsewhere: only the rest', [both.elsewhere, both.toMatch], [3000, 2000]);
 const etf = (id: string) => ({ id, name: id, holdings: [{ key: 'ETF', label: 'World ETF', value: 10000, kind: 'liquid' as const }] });
 const laddered = (goalId: string, allocations: YnabGoalAllocation[]) => {
     const g = goal(goalId, 5000, '2028-06-01');
-    return capexBondMatch(g, allocations, defs, vbs, buildMaturityLadder({ portfolios: [etf('p'), etf('core')], goals: [g], allocations }).goals.get(goalId), bondHomes);
+    return capexBondMatch(g, allocations, defs, vbs, buildMaturityLadder({ portfolios: [etf('p'), etf('core')], goals: [g], allocations }).goals.get(goalId), { portfolioIds: bondHomes });
 };
 check('ladder: to sell in another portfolio, still no search', laddered('N', [inCore('N', 5000)]).needsSearch, false);
 check('ladder: only what the bond portfolio would sell', laddered('O', [inCore('O', 3000), alloc('O', 2000)]).toMatch, 2000);
 check('a late bond is still flagged, wherever it is', laddered('P', [inCore('P', 5000, 'IT0000000025')]).needsSearch, true);
+
+// Beyond the horizon: no bond yet, wherever and however much is assigned.
+const at = (date: string, amount: number, ticker?: string) =>
+    capexBondMatch(goal('Q', 5000, date), [alloc('Q', amount, ticker)], defs, vbs, undefined, { portfolioIds: bondHomes, horizonYears: 7, now: new Date(2026, 0, 15) });
+check('10 years away: no search, in full or in part', [at('2036-01-01', 5000).needsSearch, at('2036-01-01', 2000).needsSearch], [false, false]);
+check('7 years: it starts; a month more: not yet', [at('2033-01-01', 5000).needsSearch, at('2033-02-01', 5000).needsSearch], [true, false]);
+const farLate = at('2030-06-01', 5000, 'IT0000000025');
+check('within the horizon a late bond is still flagged', farLate.needsSearch, true);
 console.log('verify-capex-bond-match: all checks passed');

@@ -105,10 +105,10 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
     const { ladder } = useMaturityLadder();
     // Tied to a specific bond, or to the portfolio as a whole (then a bond
     // maturing before the capex date is still to find).
-    const bondPortfolioIds = useMemo(() => capexBondPortfolioIds(portfolios, roles), [portfolios, roles]);
+    const bondRules = useMemo(() => ({ portfolioIds: capexBondPortfolioIds(portfolios, roles), horizonYears }), [portfolios, roles, horizonYears]);
     const bondMatchOf = (goalId: string): CapexBondMatch | null => {
         const g = ynabGoals.find(x => x.id === goalId);
-        return g ? capexBondMatch(g, ynabGoalAllocations, effectiveAssetSettings, virtualBonds, ladder.goals.get(g.id), bondPortfolioIds) : null;
+        return g ? capexBondMatch(g, ynabGoalAllocations, effectiveAssetSettings, virtualBonds, ladder.goals.get(g.id), bondRules) : null;
     };
     const capexSync = useCapexSync();
     const groupPicker = ynabConfig && (

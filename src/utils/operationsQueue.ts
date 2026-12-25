@@ -10,7 +10,7 @@ import { carryInFor, generateInstalments } from './pacSchedule';
 import { computePortfolioInstalment, describePacOrders, isPortfolioPac } from './pacPortfolio';
 import { computeBrokerAccrual } from './brokerRemuneration';
 import { brokerLiquidityStatus } from './brokerLiquidity';
-import { capexBondMatch } from './capexBondMatch';
+import { capexBondMatch, type CapexBondRules } from './capexBondMatch';
 import { capexNotesOutOfDate } from './ynabCapexNotes';
 import { amountTargetOrders, amountTargetUnits, planAmountBuys, resolveAmountTargets } from './amountTargets';
 import { buildGoalFlowPlan, goalFlowMoveToRequest, LIQUIDITY_LEVEL_ID } from './goalFlows';
@@ -318,8 +318,8 @@ export const detectCapex = (input: {
     goalsGroupSet: boolean;
     /** The maturity ladder: a portfolio's bonds maturing in time and its cash already pay a capex. */
     ladder?: MaturityLadder;
-    /** Where capex are paid with bonds (capexBondPortfolioIds): one assigned elsewhere needs none. */
-    bondPortfolioIds?: Set<string>;
+    /** Which capex get a bond: by portfolio and by date. */
+    bondRules?: Omit<CapexBondRules, 'now'>;
     now: Date;
 }): OperationTodo[] => {
     const out: OperationTodo[] = [];
@@ -331,7 +331,7 @@ export const detectCapex = (input: {
     });
     const today = isoDay(input.now);
     input.goals.filter(g => !g.archived).forEach(g => {
-        const m = capexBondMatch(g, input.allocations, input.assetSettings, input.virtualBonds, input.ladder?.goals.get(g.id), input.bondPortfolioIds);
+        const m = capexBondMatch(g, input.allocations, input.assetSettings, input.virtualBonds, input.ladder?.goals.get(g.id), { ...input.bondRules, now: input.now });
         if (!m.needsSearch) return;
         out.push({
             key: `capex-bond:${g.id}`, kind: 'capex-bond', goalId: g.id, dueDate: g.targetDate?.slice(0, 10),

@@ -45,7 +45,7 @@ export const useOperationsTodos = (now: Date) => {
         ynabAccountMappings, azureConfig, operations,
         ynabMigratedBrokerIds, ynabTrackingConfig, ynabWriteLog,
         goals, goalModeTargets, goalFlowPortfolioStates, relocationQueue,
-        priceHistory, freeCommissionPeriods, ynabSpendingHistoryByBudget, securityBufferSettings: { roles },
+        priceHistory, freeCommissionPeriods, ynabSpendingHistoryByBudget, securityBufferSettings: { roles }, wealthPlanSettings: { horizonYears },
     } = usePortfolio();
     const { ladder } = useMaturityLadder();
     const cashPlan = useCashPlan();
@@ -128,7 +128,7 @@ export const useOperationsTodos = (now: Date) => {
             ...detectCapex({
                 goals: ynabGoals, allocations: ynabGoalAllocations, assetSettings: effectiveAssetSettings, virtualBonds,
                 tagOf, goalsGroupSet: !!ynabConfig?.goalsGroupId, ladder, now,
-                bondPortfolioIds: capexBondPortfolioIds(portfolios, roles),
+                bondRules: { portfolioIds: capexBondPortfolioIds(portfolios, roles), horizonYears },
             }),
             ...detectSyncs({
                 goalsGroupSet: !!ynabConfig?.goalsGroupId, lastGoalsSyncAt: ynabConfig?.lastGoalsSyncAt,
@@ -160,7 +160,7 @@ export const useOperationsTodos = (now: Date) => {
     }, [cashPlan, wealth, ynabSpendingHistoryByBudget, investment.plan, sinking, pacPlans, pacExecutions, priceTickers, marketData, brokers, ynabAccountMappings, operations, portfolios, scopedTransactions,
         effectiveAssetSettings, scopedBrokers, virtualBonds, transactions, ynabGoals, ynabGoalAllocations, tagOf, ynabConfig,
         azureConfig, reserveAllocatedCash, assetSettings, goals, goalModeTargets, goalFlowPortfolioStates, relocationQueue, ladder,
-        heldTickers, priceHistory, freeCommissionPeriods, tracking.accounts, tracking.plan, guard.ok, writebackInUse, ynabTrackingConfig, ynabWriteLog, roles, now]);
+        heldTickers, priceHistory, freeCommissionPeriods, tracking.accounts, tracking.plan, guard.ok, writebackInUse, ynabTrackingConfig, ynabWriteLog, roles, horizonYears, now]);
 
     const todos = useMemo(() => visibleTodos(detected, operations, now), [detected, operations, now]);
 

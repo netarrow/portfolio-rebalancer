@@ -46,7 +46,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
         syncToAzure, refreshPrices, prepareBrokerLiquiditySync,
         applyBrokerLiquiditySync, adjustBrokerLiquidity, addTransactionsBulk, concretizeVirtualBond, operations, recordOperation,
         setRelocationQueue, consumePortfolioCash, refreshHistory, updateAssetSettings, setAssetMaturities, addAllocation, adjustYnabGoalCash, markGoalPaid,
-        securityBufferSettings: { roles },
+        securityBufferSettings: { roles }, wealthPlanSettings: { horizonYears },
     } = usePortfolio();
     const currencyIso = ynabConfig?.currencyIso || 'EUR';
     const fmt = (v: number) => formatCurrencyExact(v, currencyIso);
@@ -434,7 +434,8 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
             )}
             {active?.kind === 'capex-notes' && <CapexNotesModal tagOf={tagOf} onClose={closeAndSettle} />}
             {active?.kind === 'capex-bond' && activeGoal && (() => {
-                const m = capexBondMatch(activeGoal, ynabGoalAllocations, effectiveAssetSettings, virtualBonds, ladder.goals.get(activeGoal.id), capexBondPortfolioIds(portfolios, roles));
+                const m = capexBondMatch(activeGoal, ynabGoalAllocations, effectiveAssetSettings, virtualBonds, ladder.goals.get(activeGoal.id),
+                    { portfolioIds: capexBondPortfolioIds(portfolios, roles), horizonYears, now });
                 return <CapexBondModal goal={activeGoal} gap={m.toMatch} plannedIncluded currencyIso={currencyIso} onClose={closeAndSettle} />;
             })()}
             {active?.kind === 'virtual-bond' && activeBond && (
