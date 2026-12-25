@@ -1,4 +1,5 @@
 import type { PlannedForecastExpense, Portfolio, YnabGoal, YnabGoalAllocation } from '../types';
+import { allocationPortfolioIds } from './groupGoalAllocations';
 
 // A YNAB goal becomes a forecast expense only when it has both a target amount
 // and a target date; archived goals are excluded.
@@ -40,7 +41,8 @@ export const buildPlannedForecastExpenses = (
             const allowedGoalIds = Array.from(new Set(
                 ynabGoalAllocations
                     .filter(a => a.ynabGoalId === g.id)
-                    .map(a => goalIdByPortfolio[a.portfolioId])
+                    .flatMap(a => allocationPortfolioIds(a, portfolios))
+                    .map(id => goalIdByPortfolio[id])
                     .filter((id): id is string => !!id)
             ));
             return {

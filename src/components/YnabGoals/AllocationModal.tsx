@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import type { YnabGoal, YnabGoalAllocation } from '../../types';
+import { buildPortfolioTree } from '../../utils/portfolioGroups';
 import { getVirtualBondTicker, getVirtualBondId, isVirtualBondTicker } from '../../types';
 
 interface Props {
@@ -8,6 +9,9 @@ interface Props {
     editing: YnabGoalAllocation | null;
     onClose: () => void;
 }
+
+/** Prefix of the group options in the portfolio select. */
+const GROUP_OPTION = 'group:';
 
 const formatCurrency = (value: number, iso: string = 'EUR') =>
     new Intl.NumberFormat('en-IE', { style: 'currency', currency: iso, maximumFractionDigits: 2 }).format(value);
@@ -24,10 +28,13 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
     } = usePortfolio();
 
     const [portfolioId, setPortfolioId] = useState<string>(editing?.portfolioId ?? '');
+
+    // On a whole parent/child group: `portfolioId` is its parent.
+    const [group, setGroup] = useState<boolean>(!!editing?.group);
     const [ticker, setTicker] = useState<string>(editing?.ticker ?? '');
     const [amount, setAmount] = useState<string>(editing ? String(editing.amount) : '');
 
-    const selectedPortfolio = portfolios.find(p => p.id === portfolioId);
+    const selectedPortfolio = group ? undefined : portfolios.find(p => p.id === portfolioId);
 
     // Rows of the chosen portfolio a goal can be pinned to: its targets, its
     // market groups and every virtual bond still waiting to be concretized.
@@ -58,14 +65,14 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
 
     const summary = useMemo(() => {
         if (!portfolioId) return null;
-        const s = getPortfolioAllocationSummary(portfolioId);
+        const s = getPortfolioAllocationSummary(portfolioId, group);
         if (editing && editing.portfolioId === portfolioId) {
             return { ...s, available: s.available + editing.amount };
         }
         return s;
         // ynabGoalAllocations included so summary recomputes when allocations change
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [portfolioId, ynabGoalAllocations, editing]);
+    }, [portfolioId, group, ynabGoalAllocations, editing]);
 
     const amountNumber = parseFloat(amount);
     const overAlloc = !isRowTarget && summary !== null && isFinite(amountNumber) && amountNumber > summary.available;
@@ -82,7 +89,7 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
         }
         const result = editing
             ? updateAllocation(editing.id, { amount: amountNumber, ticker: ticker || undefined, allowOverallocation: allowOver })
-            : addAllocation({ portfolioId, ynabGoalId: ynabGoal.id, amount: amountNumber, ticker: ticker || undefined, allowOverallocation: allowOver });
+            : addAllocation({ portfolioId, ynabGoalId: ynabGoal.id, amount: amountNumber, ticker: ticker || undefined, group, allowOverallocation: allowOver });
         if (!result.ok) {
             setError(result.error || 'Save failed.');
             return;
@@ -102,6 +109,16 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [portfolios, ynabGoalAllocations, editing]);
 
+    const groupOptions = useMemo(() => buildPortfolioTree(portfolios).groups.map(g => {
+        const s = getPortfolioAllocationSummary(g.parent.id, true);
+        const avail = editing?.group && editing.portfolioId === g.parent.id ? s.available + editing.amount : s.available;
+        return {
+            id: g.parent.id,
+            label: `${g.members.map(m => m.name).join(' + ')} — available ${formatCurrency(avail)} of ${formatCurrency(s.currentValue)}`,
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }), [portfolios, ynabGoalAllocations, editing]);
+
     return (
         <div className="modal-overlay" onClick={onClose}>
             <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: 520, width: '95vw' }}>
@@ -110,18 +127,39 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
                 </h3>
                 <form onSubmit={handleSubmit}>
                     <div className="form-group">
-                        <label className="form-label">Portfolio</label>
+                        <label className="form-label">{groupOptions.length > 0 ? 'Portfolio or group' : 'Portfolio'}</label>
                         <select
                             className="form-select"
-                            value={portfolioId}
-                            onChange={e => { setPortfolioId(e.target.value); setTicker(''); setError(null); }}
+                            value={group ? `${GROUP_OPTION}${portfolioId}` : portfolioId}
+                            onChange={e => {
+                                const onGroup = e.target.value.startsWith(GROUP_OPTION);
+                                setGroup(onGroup);
+                                setPortfolioId(onGroup ? e.target.value.slice(GROUP_OPTION.length) : e.target.value);
+                                setTicker('');
+                                setError(null);
+                            }}
                             disabled={!!editing}
                         >
                             <option value="">— Select portfolio —</option>
-                            {portfolioOptions.map(o => (
-                                <option key={o.id} value={o.id}>{o.label}</option>
-                            ))}
+                            {groupOptions.length > 0 && (
+                                <optgroup label="Parent/child groups">
+                                    {groupOptions.map(o => (
+                                        <option key={o.id} value={`${GROUP_OPTION}${o.id}`}>{o.label}</option>
+                                    ))}
+                                </optgroup>
+                            )}
+                            <optgroup label="Single portfolios">
+                                {portfolioOptions.map(o => (
+                                    <option key={o.id} value={o.id}>{o.label}</option>
+                                ))}
+                            </optgroup>
                         </select>
+                        {group && (
+                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+                                The goal counts on the whole group. Each member&apos;s part follows what it holds: when the goal is
+                                within the Goal Pyramid horizon, cash and bonds first, wherever they are; further out, pro rata.
+                            </div>
+                        )}
                     </div>
                     {selectedPortfolio && (
                         <div className="form-group">
@@ -164,7 +202,7 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
                     </div>
                     {overAlloc && (
                         <div style={{ background: 'rgba(245, 158, 11, 0.12)', padding: '0.6rem 0.75rem', borderRadius: 'var(--radius-md)', marginBottom: '0.75rem', fontSize: '0.85rem' }}>
-                            Over the portfolio's available value.
+                            Over the available value.
                             <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.4rem' }}>
                                 <input type="checkbox" checked={allowOver} onChange={e => setAllowOver(e.target.checked)} />
                                 Allow over-allocation (accept drift)

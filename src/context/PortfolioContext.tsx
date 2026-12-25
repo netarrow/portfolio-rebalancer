@@ -32,6 +32,7 @@ import type { YnabGoalSyncReport } from '../utils/ynabGoalSync';
 import io from 'socket.io-client';
 import { UpdateJobClient } from '../services/updateJobClient';
 import PriceUpdateModal, { type PriceUpdateItem } from '../components/modals/PriceUpdateModal';
+import { allocationPortfolioIds, groupHoldings, splitGroupAllocations } from '../utils/groupGoalAllocations';
 import { migrateRatioGroups, normalizeAssetAllocationSettings } from '../utils/assetAllocation';
 import { buildPortfolioTree } from '../utils/portfolioGroups';
 import { LIQUIDITY_LEVEL_ID } from '../utils/goalFlows';
@@ -225,16 +226,20 @@ interface PortfolioContextType {
     ynabWriting: boolean;
     // YNAB Goals (entità separata dai Goal manuali)
     ynabGoals: YnabGoal[];
+    /** Portfolio by portfolio: an allocation on a parent/child group comes as one part per member. */
     ynabGoalAllocations: YnabGoalAllocation[];
     listYnabCategoryGroups: () => Promise<{ ok: boolean; groups?: YnabCategoryGroupSummary[]; error?: string }>;
     setYnabGoalsGroup: (groupId: string, groupName: string) => void;
     prepareYnabGoalsSync: () => Promise<{ ok: boolean; candidates?: YnabGoalSyncCandidate[]; error?: string }>;
     applyYnabGoalsSync: (candidates: YnabGoalSyncCandidate[]) => { ok: boolean; report?: YnabGoalSyncReport; goals?: YnabGoal[]; error?: string };
     deleteYnabGoal: (ynabGoalId: string) => { ok: boolean; error?: string };
-    addAllocation: (input: { portfolioId: string; ynabGoalId: string; amount: number; ticker?: string; allowOverallocation?: boolean }) => { ok: boolean; error?: string };
+    /** `group`: on the whole parent/child group of `portfolioId`. */
+    addAllocation: (input: { portfolioId: string; ynabGoalId: string; amount: number; ticker?: string; group?: boolean; allowOverallocation?: boolean }) => { ok: boolean; error?: string };
     updateAllocation: (allocationId: string, input: { amount: number; ticker?: string; allowOverallocation?: boolean }) => { ok: boolean; error?: string };
     removeAllocation: (allocationId: string) => void;
-    getPortfolioAllocationSummary: (portfolioId: string) => { allocated: number; available: number; drift: number; currentValue: number };
+    /** With `group`, over every member of its parent/child group. */
+    getPortfolioAllocationSummary: (portfolioId: string, group?: boolean) => { allocated: number; available: number; drift: number; currentValue: number };
+    /** As stored, to show and edit: an allocation on a group is one record. */
     getYnabGoalAllocations: (ynabGoalId: string) => YnabGoalAllocation[];
     ynabGoalsSyncing: boolean;
     // Forecast planned expenses imported from YNAB goals (auto-seeded on first
@@ -1990,6 +1995,17 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const { assets, summary } = useMemo(() => {
         return calculateAssets(transactions, effectiveAssetSettings, effectiveMarketData);
     }, [transactions, effectiveAssetSettings, effectiveMarketData]);
+
+    // Allocations on a parent/child group, split over what its members hold.
+    // In here `ynabGoalAllocations` is what is stored; everyone else reads these.
+    const memberGoalAllocations = useMemo(() => splitGroupAllocations({
+        allocations: ynabGoalAllocations, portfolios, goals: ynabGoals,
+        holdingsOf: id => {
+            const portfolio = portfolios.find(p => p.id === id);
+            return portfolio ? groupHoldings(portfolio, { transactions, assetSettings: effectiveAssetSettings, marketData: effectiveMarketData, virtualBonds, brokers }) : [];
+        },
+        horizonYears: wealthPlanSettings.horizonYears, now: new Date(),
+    }), [ynabGoalAllocations, portfolios, ynabGoals, transactions, effectiveAssetSettings, effectiveMarketData, virtualBonds, brokers, wealthPlanSettings.horizonYears]);
 
     // ── Asset scope: filter out family/illiquid/per-person brokers when toggled off ──
     const excludedBrokerIds = useMemo(
@@ -4108,10 +4124,11 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return map;
     }, [assets, transactions, brokers, portfolios]);
 
-    const getPortfolioAllocationSummary = (portfolioId: string) => {
-        const currentValue = portfolioCurrentValue.get(portfolioId) || 0;
-        const allocated = ynabGoalAllocations
-            .filter(a => a.portfolioId === portfolioId)
+    const getPortfolioAllocationSummary = (portfolioId: string, group?: boolean) => {
+        const ids = allocationPortfolioIds({ portfolioId, group }, portfolios);
+        const currentValue = ids.reduce((s, id) => s + (portfolioCurrentValue.get(id) || 0), 0);
+        const allocated = memberGoalAllocations
+            .filter(a => ids.includes(a.portfolioId))
             .reduce((s, a) => s + a.amount, 0);
         const available = Math.max(0, currentValue - allocated);
         const drift = allocated - currentValue;
@@ -4122,12 +4139,13 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return ynabGoalAllocations.filter(a => a.ynabGoalId === ynabGoalId);
     };
 
-    const addAllocation = (input: { portfolioId: string; ynabGoalId: string; amount: number; ticker?: string; allowOverallocation?: boolean }) => {
-        const { portfolioId, ynabGoalId, amount, ticker, allowOverallocation } = input;
+    const addAllocation = (input: { portfolioId: string; ynabGoalId: string; amount: number; ticker?: string; group?: boolean; allowOverallocation?: boolean }) => {
+        const { portfolioId, ynabGoalId, amount, group, allowOverallocation } = input;
+        const ticker = group ? undefined : input.ticker;
         if (!(amount > 0)) return { ok: false as const, error: 'Amount must be greater than zero.' };
         if (!portfolios.some(p => p.id === portfolioId)) return { ok: false as const, error: 'Portfolio not found.' };
         if (!ynabGoals.some(g => g.id === ynabGoalId)) return { ok: false as const, error: 'Planned capex not found.' };
-        const summary = getPortfolioAllocationSummary(portfolioId);
+        const summary = getPortfolioAllocationSummary(portfolioId, group);
         // On a row of an amount-mode portfolio the amount is the € the row must
         // reach, not value set aside today — it may well exceed what is held.
         const isRowTarget = !!ticker && portfolios.find(p => p.id === portfolioId)?.targetMode === 'amount';
@@ -4144,6 +4162,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ynabGoalId,
             amount,
             ...(ticker ? { ticker } : {}),
+            ...(group ? { group: true } : {}),
             createdAt: now,
             updatedAt: now,
         };
@@ -4156,7 +4175,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!(amount > 0)) return { ok: false as const, error: 'Amount must be greater than zero.' };
         const existing = ynabGoalAllocations.find(a => a.id === allocationId);
         if (!existing) return { ok: false as const, error: 'Allocation not found.' };
-        const summary = getPortfolioAllocationSummary(existing.portfolioId);
+        const summary = getPortfolioAllocationSummary(existing.portfolioId, existing.group);
         const availableForUpdate = summary.available + existing.amount;
         const isRowTarget = !!ticker && portfolios.find(p => p.id === existing.portfolioId)?.targetMode === 'amount';
         if (!isRowTarget && amount > availableForUpdate && !allowOverallocation) {
@@ -4416,7 +4435,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         applyBrokerLiquiditySync,
         brokerLiquiditySyncing,
         ynabGoals,
-        ynabGoalAllocations,
+        ynabGoalAllocations: memberGoalAllocations,
         listYnabCategoryGroups,
         setYnabGoalsGroup,
         prepareYnabGoalsSync,

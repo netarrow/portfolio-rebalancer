@@ -24,7 +24,7 @@ interface Props {
 // Setup of one YNAB goal: its figures, its monthly funding and the
 // investments covering it — everything the goals list leaves out.
 const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned, allocationLabel, onClose }) => {
-    const { removeAllocation, deleteYnabGoal, setCategoryGoalTarget, setYnabGoalCycle, markGoalPaid, reopenPaidGoal } = usePortfolio();
+    const { ynabGoalAllocations, removeAllocation, deleteYnabGoal, setCategoryGoalTarget, setYnabGoalCycle, markGoalPaid, reopenPaidGoal } = usePortfolio();
     const [editing, setEditing] = useState<{ allocation: YnabGoalAllocation | null } | null>(null);
     const g = row.goal;
     // The target is set here; the YNAB Writeback copies it into the note.
@@ -312,6 +312,12 @@ const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned
                                         <span className="gsm-alloc-name">
                                             {label.portfolio}
                                             {label.row && <span className="gsm-muted"> › {label.row}</span>}
+                                            {a.group && (
+                                                <small className="gsm-alloc-parts" title="How it is shared over the group today">
+                                                    {ynabGoalAllocations.filter(p => p.groupAllocationId === a.id)
+                                                        .map(p => `${allocationLabel(p).portfolio} ${formatCurrencyExact(p.amount, currencyIso)}`).join(' · ')}
+                                                </small>
+                                            )}
                                         </span>
                                         <span className="gsm-alloc-amount">
                                             {isPinned(a) && Math.abs(covered - a.amount) > 0.5
@@ -456,6 +462,7 @@ const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned
                     font-size: 0.85rem;
                 }
                 .gsm-alloc-name { min-width: 0; overflow-wrap: anywhere; }
+                .gsm-alloc-parts { display: block; color: var(--text-muted); font-size: 0.75rem; }
                 .gsm-alloc-amount { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
                 .gsm-alloc-actions { display: flex; gap: 0.15rem; }
                 .gsm-icon-btn {

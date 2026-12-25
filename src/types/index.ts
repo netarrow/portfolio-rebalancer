@@ -623,6 +623,11 @@ export interface YnabGoalAllocation {
   // key). Absent = the portfolio as a whole. In an amount-mode portfolio the
   // allocations pointing at a row add up to that row's € target.
   ticker?: string;
+  // On a whole parent/child group: `portfolioId` is the parent, no ticker.
+  // Stored as is; readers get one part per member (utils/groupGoalAllocations).
+  group?: boolean;
+  // On such a part, never stored: the allocation it comes from.
+  groupAllocationId?: string;
   createdAt: string;
   updatedAt: string;
 }

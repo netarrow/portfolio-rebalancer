@@ -26,7 +26,7 @@ interface Props {
 
 const CategoryDetailModal: React.FC<Props> = ({ position, onClose }) => {
     const {
-        portfolios, effectiveAssetSettings, virtualBonds, removeAllocation,
+        portfolios, effectiveAssetSettings, virtualBonds, removeAllocation, getYnabGoalAllocations,
         ensureCategoryGoal, setCategoryGoalTarget, setYnabMappingEmergency,
     } = usePortfolio();
 
@@ -52,7 +52,7 @@ const CategoryDetailModal: React.FC<Props> = ({ position, onClose }) => {
 
     const rowLabel = (a: YnabGoalAllocation) => {
         const portfolio = portfolios.find(p => p.id === a.portfolioId);
-        if (!a.ticker) return portfolio?.name ?? 'Missing portfolio';
+        if (!a.ticker) return `${portfolio?.name ?? 'Missing portfolio'}${a.group ? ' (group)' : ''}`;
         const group = portfolio?.allocationGroups?.find(g => g.id === a.ticker);
         const label = group?.label
             ?? (isVirtualBondTicker(a.ticker)
@@ -71,6 +71,8 @@ const CategoryDetailModal: React.FC<Props> = ({ position, onClose }) => {
         }).then(r => { if (r.isConfirmed) removeAllocation(a.id); });
     };
 
+    // As stored: an allocation on a parent/child group is one row, to edit as one.
+    const allocations = getYnabGoalAllocations(position.categoryId);
     const covered = Math.max(0, position.available) + position.invested;
 
     return (
@@ -130,14 +132,14 @@ const CategoryDetailModal: React.FC<Props> = ({ position, onClose }) => {
                         <h4>Invested in</h4>
                         <button type="button" className="btn" onClick={() => openAllocation(null)}>+ Add</button>
                     </div>
-                    {position.allocations.length === 0 ? (
+                    {allocations.length === 0 ? (
                         <p className="ycd-hint">
                             Nothing yet. Add the portfolio or asset holding part of this category's money; its Available
                             stays the cash on the account.
                         </p>
                     ) : (
                         <ul className="ycd-list">
-                            {position.allocations.map(a => (
+                            {allocations.map(a => (
                                 <li key={a.id}>
                                     <span className="ycd-list-label">{rowLabel(a)}</span>
                                     <span className="ycd-list-amount">{eur(a.amount)}</span>

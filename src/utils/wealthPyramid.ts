@@ -195,6 +195,10 @@ export const suggestedPlace = (h: Pick<WealthHolding, 'kind' | 'assetClass'>): W
 const levelAt = (targetDate: string | undefined, month: number, horizonYears: number): WealthLevel =>
     targetDate && monthIndex(targetDate) - month <= horizonYears * 12 ? 'security' : 'growth';
 
+/** Due soon enough to be kept on Security. */
+export const withinHorizon = (targetDate: string | undefined, now: Date, horizonYears: number): boolean =>
+    levelAt(targetDate, now.getFullYear() * 12 + now.getMonth(), horizonYears) === 'security';
+
 /** Bottom up; the buffer after the dated goals of Security; then by date, essential first. */
 const compareNeeds = (a: Orderable, b: Orderable): number =>
     RANK[a.level] - RANK[b.level]
