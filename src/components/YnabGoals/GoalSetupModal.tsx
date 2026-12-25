@@ -315,7 +315,7 @@ const GoalSetupModal: React.FC<Props> = ({ row, currencyIso, coveredBy, isPinned
                                             {a.group && (
                                                 <small className="gsm-alloc-parts" title="How it is shared over the group today">
                                                     {ynabGoalAllocations.filter(p => p.groupAllocationId === a.id)
-                                                        .map(p => `${allocationLabel(p).portfolio} ${formatCurrencyExact(p.amount, currencyIso)}`).join(' · ')}
+                                                        .map(p => `${allocationLabel({ ...p, whole: false }).portfolio} ${formatCurrencyExact(p.amount, currencyIso)}`).join(' · ')}
                                                 </small>
                                             )}
                                         </span>

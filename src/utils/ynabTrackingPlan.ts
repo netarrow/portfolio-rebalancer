@@ -404,7 +404,8 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
         byGoal.set(goalId, (byGoal.get(goalId) ?? 0) + value);
     };
 
-    for (const a of allocations) {
+    // A whole portfolio is read last: it is what the others leave of each holding.
+    for (const a of [...allocations].sort((x, y) => Number(!!x.whole) - Number(!!y.whole))) {
         const goal = goalById.get(a.ynabGoalId);
         if (!goal) continue;
         const value = coverage.get(a.id) ?? a.amount;
@@ -421,6 +422,13 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
         if (!(total > 0)) {
             warn('unbacked-allocation',
                 `"${goal.name}": ${cents(value)} € on ${portfolioName(a.portfolioId)}${a.ticker ? ` › ${a.ticker}` : ''} is not backed by any holding, so it is left out.`);
+            continue;
+        }
+        if (a.whole) {
+            eligible.forEach(h => {
+                const rest = h.value - [...(claims.get(h.key)?.values() ?? [])].reduce((s, v) => s + v, 0);
+                if (rest > 0) addClaim(h.key, goal.id, rest);
+            });
             continue;
         }
         eligible.forEach(h => addClaim(h.key, goal.id, value * (h.value / total)));

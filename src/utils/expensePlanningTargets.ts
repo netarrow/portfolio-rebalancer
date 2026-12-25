@@ -72,6 +72,7 @@ const allocatedByGoal = (allocations: YnabGoalAllocation[]): Map<string, Map<str
  * Where each active planned capex counts (its real YNAB cash, never the target):
  *  - due within the horizon (or overdue): on the liquidity target, its cash
  *    and its investments — those are to be sold back to cash before paying;
+ *    a portfolio that is wholly for it keeps what it does not need;
  *  - not due, invested: on the portfolios holding its assets — allocations
  *    plus its cash, shared by allocated amount, since the cash will go there;
  *  - not due, nothing invested: its cash on the liquidity target.
@@ -101,6 +102,15 @@ export const capexRouting = (input: Pick<ExpensePlanningTargetsInput, 'goals' | 
                     ...(missing > 0 ? { missing: round(missing) } : {}),
                     reason: dueSoon ? 'due-soon' : 'not-invested',
                 });
+            }
+            if (dueSoon && gl) {
+                const kept = new Map<string, { allocated: number; cash: number; toBuy: number }>();
+                new Set(input.allocations.filter(a => a.whole && a.ynabGoalId === goal.id).map(a => a.portfolioId)).forEach(id => {
+                    const sold = [...gl.fromMaturity, ...gl.fromCash, ...gl.fromSelling].filter(x => x.portfolioId === id).reduce((s, x) => s + x.amount, 0);
+                    const rest = (byPortfolio?.get(id) ?? 0) - sold;
+                    if (rest > 0.005) kept.set(id, { allocated: rest, cash: 0, toBuy: 0 });
+                });
+                if (kept.size > 0) invested.push({ goal, byPortfolio: kept });
             }
             return;
         }

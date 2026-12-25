@@ -102,6 +102,28 @@ export const buildMaturityLadder = (input: {
         }];
     }));
 
+    // A capex that takes a whole portfolio asks it only for what it still needs:
+    // the rest is its own too, but there is nothing to sell it for. Portfolios
+    // with cash and bonds ready in time are asked first.
+    const wholeAsk = new Map<string, number>();
+    active.filter(g => (g.targetAmount ?? 0) > 0).forEach(g => {
+        const own = input.allocations.filter(a => a.ynabGoalId === g.id && a.amount > 0);
+        const date = g.targetDate?.slice(0, 10);
+        let need = Math.max(0, goals.get(g.id)!.need - own.filter(a => !a.whole).reduce((s, a) => s + a.amount, 0));
+        const ask = (a: YnabGoalAllocation, upTo: number) => {
+            const had = wholeAsk.get(a.id) ?? 0;
+            const more = Math.min(need, Math.max(0, upTo - had));
+            wholeAsk.set(a.id, had + more);
+            need -= more;
+        };
+        const wholes = own.filter(a => a.whole);
+        wholes.forEach(a => ask(a, Math.min(a.amount, (input.portfolios.find(p => p.id === a.portfolioId)?.holdings ?? [])
+            .filter(h => h.kind === 'cash' || (h.kind === 'bond' && (!date || !h.maturityDate || h.maturityDate <= date)))
+            .reduce((s, h) => s + Math.max(0, h.value), 0))));
+        wholes.forEach(a => ask(a, a.amount));
+    });
+    const askOf = (a: YnabGoalAllocation) => a.whole ? wholeAsk.get(a.id) ?? a.amount : a.amount;
+
     const portfolios: PortfolioLadder[] = input.portfolios.map(p => {
         const supply = p.holdings.filter(h => h.value > EPS || h.plannedBond).map(h => ({ ...h, left: Math.max(0, h.value), usedBy: new Set<string>() }));
         const demands = input.allocations
@@ -128,7 +150,7 @@ export const buildMaturityLadder = (input: {
         const short: { goal: YnabGoal; date?: string; left: number }[] = [];
         for (const { a, goal, date } of demands) {
             const gl = goals.get(goal.id)!;
-            let left = a.amount;
+            let left = askOf(a);
             // A pinned row is used first, whatever it is.
             const pinned = a.ticker ? supply.find(h => h.key.toUpperCase() === a.ticker!.toUpperCase()) : undefined;
             if (pinned) { const u = take(pinned, left, goal.id); record(gl, pinned, u, date); left -= u; }

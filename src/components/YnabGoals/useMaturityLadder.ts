@@ -11,7 +11,7 @@ const ISIN_RE = /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/;
  * the bonds held whose maturity is not known yet (to look up).
  */
 export const useMaturityLadder = (): { ladder: MaturityLadder; unknownMaturity: { ticker: string; label: string }[] } => {
-    const { portfolios, transactions, effectiveAssetSettings, marketData, virtualBonds, ynabGoals, ynabGoalAllocations } = usePortfolio();
+    const { portfolios, transactions, effectiveAssetSettings, marketData, virtualBonds, brokers, ynabGoals, ynabGoalAllocations } = usePortfolio();
 
     return useMemo(() => {
         const defByTicker = new Map(effectiveAssetSettings.map(d => [d.ticker.toUpperCase(), d]));
@@ -35,6 +35,11 @@ export const useMaturityLadder = (): { ladder: MaturityLadder; unknownMaturity: 
                 return { key: a.ticker, label, value: a.currentValue, kind: 'liquid' as const };
             });
             if ((p.liquidity || 0) > 0) holdings.push({ key: '_LIQ_', label: 'Portfolio cash', value: p.liquidity!, kind: 'cash' });
+            // A capex that takes the whole portfolio has the broker cash assigned to it too.
+            if (ynabGoalAllocations.some(a => a.whole && a.portfolioId === p.id)) {
+                const cash = brokers.reduce((s, b) => s + Math.max(0, b.liquidityAllocations?.[p.id] || 0), 0);
+                if (cash > 0) holdings.push({ key: '_BROKER_LIQ_', label: 'Broker cash', value: cash, kind: 'cash' });
+            }
             // Virtual bonds a capex is pinned to with nothing parked yet: still a plan.
             ynabGoalAllocations
                 .filter(a => a.portfolioId === p.id && a.ticker && isVirtualBondTicker(a.ticker) && !holdings.some(h => h.key === a.ticker))
@@ -48,5 +53,5 @@ export const useMaturityLadder = (): { ladder: MaturityLadder; unknownMaturity: 
             ladder: buildMaturityLadder({ portfolios: ladderPortfolios, goals: ynabGoals, allocations: ynabGoalAllocations }),
             unknownMaturity: [...unknown.entries()].map(([ticker, label]) => ({ ticker, label })),
         };
-    }, [portfolios, transactions, effectiveAssetSettings, marketData, virtualBonds, ynabGoals, ynabGoalAllocations]);
+    }, [portfolios, transactions, effectiveAssetSettings, marketData, virtualBonds, brokers, ynabGoals, ynabGoalAllocations]);
 };

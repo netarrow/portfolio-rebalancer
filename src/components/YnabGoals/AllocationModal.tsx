@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import type { YnabGoal, YnabGoalAllocation } from '../../types';
 import { buildPortfolioTree } from '../../utils/portfolioGroups';
+import { wholeTakenBy } from '../../utils/groupGoalAllocations';
 import { getVirtualBondTicker, getVirtualBondId, isVirtualBondTicker } from '../../types';
 
 interface Props {
@@ -22,6 +23,7 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
         addAllocation,
         updateAllocation,
         getPortfolioAllocationSummary,
+        ynabGoals,
         ynabGoalAllocations,
         assetSettings,
         virtualBonds,
@@ -32,7 +34,11 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
     // On a whole parent/child group: `portfolioId` is its parent.
     const [group, setGroup] = useState<boolean>(!!editing?.group);
     const [ticker, setTicker] = useState<string>(editing?.ticker ?? '');
-    const [amount, setAmount] = useState<string>(editing ? String(editing.amount) : '');
+    const [amount, setAmount] = useState<string>(editing && !editing.whole ? String(editing.amount) : '');
+    // No amount: everything the portfolio (or group) holds, as it changes.
+    const [whole, setWhole] = useState<boolean>(!!editing?.whole);
+    // What editing gives back; a whole allocation was never counted as taken.
+    const freed = editing && !editing.whole ? editing.amount : 0;
 
     const selectedPortfolio = group ? undefined : portfolios.find(p => p.id === portfolioId);
 
@@ -67,15 +73,17 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
         if (!portfolioId) return null;
         const s = getPortfolioAllocationSummary(portfolioId, group);
         if (editing && editing.portfolioId === portfolioId) {
-            return { ...s, available: s.available + editing.amount };
+            return { ...s, available: s.available + freed };
         }
         return s;
         // ynabGoalAllocations included so summary recomputes when allocations change
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [portfolioId, group, ynabGoalAllocations, editing]);
 
+    const takenBy = portfolioId ? wholeTakenBy({ portfolioId, group }, ynabGoalAllocations, ynabGoals, portfolios, editing?.id) : undefined;
+
     const amountNumber = parseFloat(amount);
-    const overAlloc = !isRowTarget && summary !== null && isFinite(amountNumber) && amountNumber > summary.available;
+    const overAlloc = !whole && !isRowTarget && summary !== null && isFinite(amountNumber) && amountNumber > summary.available;
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
@@ -83,13 +91,13 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
             setError('Select a portfolio.');
             return;
         }
-        if (!isFinite(amountNumber) || amountNumber <= 0) {
+        if (!whole && (!isFinite(amountNumber) || amountNumber <= 0)) {
             setError('Enter a valid amount.');
             return;
         }
         const result = editing
-            ? updateAllocation(editing.id, { amount: amountNumber, ticker: ticker || undefined, allowOverallocation: allowOver })
-            : addAllocation({ portfolioId, ynabGoalId: ynabGoal.id, amount: amountNumber, ticker: ticker || undefined, group, allowOverallocation: allowOver });
+            ? updateAllocation(editing.id, { amount: whole ? 0 : amountNumber, ticker: ticker || undefined, whole, allowOverallocation: allowOver })
+            : addAllocation({ portfolioId, ynabGoalId: ynabGoal.id, amount: whole ? 0 : amountNumber, ticker: ticker || undefined, group, whole, allowOverallocation: allowOver });
         if (!result.ok) {
             setError(result.error || 'Save failed.');
             return;
@@ -100,7 +108,7 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
     const portfolioOptions = useMemo(() => {
         return [...portfolios].sort((a, b) => a.order - b.order).map(p => {
             const s = getPortfolioAllocationSummary(p.id);
-            const avail = editing && editing.portfolioId === p.id ? s.available + editing.amount : s.available;
+            const avail = editing && editing.portfolioId === p.id ? s.available + freed : s.available;
             return {
                 id: p.id,
                 label: `${p.name} — available ${formatCurrency(avail)} of ${formatCurrency(s.currentValue)}`,
@@ -111,7 +119,7 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
 
     const groupOptions = useMemo(() => buildPortfolioTree(portfolios).groups.map(g => {
         const s = getPortfolioAllocationSummary(g.parent.id, true);
-        const avail = editing?.group && editing.portfolioId === g.parent.id ? s.available + editing.amount : s.available;
+        const avail = editing?.group && editing.portfolioId === g.parent.id ? s.available + freed : s.available;
         return {
             id: g.parent.id,
             label: `${g.members.map(m => m.name).join(' + ')} — available ${formatCurrency(avail)} of ${formatCurrency(s.currentValue)}`,
@@ -161,7 +169,31 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
                             </div>
                         )}
                     </div>
-                    {selectedPortfolio && (
+                    {portfolioId && (
+                        <div className="form-group">
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                                <input
+                                    type="checkbox"
+                                    checked={whole}
+                                    onChange={e => { setWhole(e.target.checked); setTicker(''); setError(null); }}
+                                />
+                                {group ? 'The whole group is for this capex' : 'The whole portfolio is for this capex'}
+                            </label>
+                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+                                {whole && summary
+                                    ? <>No amount to enter: it counts for all it is worth, <strong>{formatCurrency(summary.available)}</strong> today, and follows it from now on. What other capex have here in € is left out.</>
+                                    : 'No amount to enter or keep up to date: everything it holds counts for this capex.'}
+                            </div>
+                        </div>
+                    )}
+                    {takenBy && (whole || takenBy.id !== ynabGoal.id) && (
+                        <div style={{ background: 'rgba(245, 158, 11, 0.12)', padding: '0.6rem 0.75rem', borderRadius: 'var(--radius-md)', marginBottom: '0.75rem', fontSize: '0.85rem' }}>
+                            {whole
+                                ? <>&ldquo;{takenBy.name}&rdquo; already takes the whole of it: only one capex can.</>
+                                : <>&ldquo;{takenBy.name}&rdquo; takes the whole of it: an amount set here is taken off that capex.</>}
+                        </div>
+                    )}
+                    {selectedPortfolio && !whole && (
                         <div className="form-group">
                             <label className="form-label">Covering asset</label>
                             <select
@@ -181,7 +213,7 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
                             </div>
                         </div>
                     )}
-                    <div className="form-group">
+                    {!whole && <div className="form-group">
                         <label className="form-label">{isRowTarget ? 'Target for this asset (€)' : 'Amount (€)'}</label>
                         <input
                             type="number"
@@ -199,7 +231,7 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
                                 )}
                             </div>
                         )}
-                    </div>
+                    </div>}
                     {overAlloc && (
                         <div style={{ background: 'rgba(245, 158, 11, 0.12)', padding: '0.6rem 0.75rem', borderRadius: 'var(--radius-md)', marginBottom: '0.75rem', fontSize: '0.85rem' }}>
                             Over the available value.
@@ -219,7 +251,7 @@ const AllocationModal: React.FC<Props> = ({ ynabGoal, editing, onClose }) => {
                         <button
                             type="submit"
                             className="btn btn-primary"
-                            disabled={overAlloc && !allowOver}
+                            disabled={(overAlloc && !allowOver) || (whole && !!takenBy)}
                         >
                             {editing ? 'Save' : 'Add'}
                         </button>

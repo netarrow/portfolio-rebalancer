@@ -93,7 +93,7 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
                 : isVirtualBondTicker(a.ticker) ? (virtualBonds.find(b => b.id === getVirtualBondId(a.ticker!))?.label || 'Virtual bond')
                 : (effectiveAssetSettings.find(s => s.ticker.toUpperCase() === a.ticker!.toUpperCase())?.label || a.ticker);
         }
-        return { portfolio: `${portfolio?.name || a.portfolioId}${a.group ? ' (group)' : ''}`, row };
+        return { portfolio: `${portfolio?.name || a.portfolioId}${a.group ? ' (group)' : ''}${a.whole ? ' · all of it' : ''}`, row };
     };
 
     const [setupGoalId, setSetupGoalId] = useState<string | null>(null);

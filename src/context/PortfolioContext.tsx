@@ -32,7 +32,7 @@ import type { YnabGoalSyncReport } from '../utils/ynabGoalSync';
 import io from 'socket.io-client';
 import { UpdateJobClient } from '../services/updateJobClient';
 import PriceUpdateModal, { type PriceUpdateItem } from '../components/modals/PriceUpdateModal';
-import { allocationPortfolioIds, groupHoldings, splitGroupAllocations } from '../utils/groupGoalAllocations';
+import { allocationPortfolioIds, groupHoldings, splitGroupAllocations, wholeTakenBy, withWholeAmounts } from '../utils/groupGoalAllocations';
 import { migrateRatioGroups, normalizeAssetAllocationSettings } from '../utils/assetAllocation';
 import { buildPortfolioTree } from '../utils/portfolioGroups';
 import { LIQUIDITY_LEVEL_ID } from '../utils/goalFlows';
@@ -234,8 +234,8 @@ interface PortfolioContextType {
     applyYnabGoalsSync: (candidates: YnabGoalSyncCandidate[]) => { ok: boolean; report?: YnabGoalSyncReport; goals?: YnabGoal[]; error?: string };
     deleteYnabGoal: (ynabGoalId: string) => { ok: boolean; error?: string };
     /** `group`: on the whole parent/child group of `portfolioId`. */
-    addAllocation: (input: { portfolioId: string; ynabGoalId: string; amount: number; ticker?: string; group?: boolean; allowOverallocation?: boolean }) => { ok: boolean; error?: string };
-    updateAllocation: (allocationId: string, input: { amount: number; ticker?: string; allowOverallocation?: boolean }) => { ok: boolean; error?: string };
+    addAllocation: (input: { portfolioId: string; ynabGoalId: string; amount: number; ticker?: string; group?: boolean; whole?: boolean; allowOverallocation?: boolean }) => { ok: boolean; error?: string };
+    updateAllocation: (allocationId: string, input: { amount: number; ticker?: string; whole?: boolean; allowOverallocation?: boolean }) => { ok: boolean; error?: string };
     removeAllocation: (allocationId: string) => void;
     /** With `group`, over every member of its parent/child group. */
     getPortfolioAllocationSummary: (portfolioId: string, group?: boolean) => { allocated: number; available: number; drift: number; currentValue: number };
@@ -1996,7 +1996,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return calculateAssets(transactions, effectiveAssetSettings, effectiveMarketData);
     }, [transactions, effectiveAssetSettings, effectiveMarketData]);
 
-    // Allocations on a parent/child group, split over what its members hold.
+    // Allocations on a parent/child group or a whole portfolio, as € on what is held.
     // In here `ynabGoalAllocations` is what is stored; everyone else reads these.
     const memberGoalAllocations = useMemo(() => splitGroupAllocations({
         allocations: ynabGoalAllocations, portfolios, goals: ynabGoals,
@@ -4127,24 +4127,28 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const getPortfolioAllocationSummary = (portfolioId: string, group?: boolean) => {
         const ids = allocationPortfolioIds({ portfolioId, group }, portfolios);
         const currentValue = ids.reduce((s, id) => s + (portfolioCurrentValue.get(id) || 0), 0);
-        const allocated = memberGoalAllocations
-            .filter(a => ids.includes(a.portfolioId))
-            .reduce((s, a) => s + a.amount, 0);
-        const available = Math.max(0, currentValue - allocated);
-        const drift = allocated - currentValue;
+        const here = memberGoalAllocations.filter(a => ids.includes(a.portfolioId));
+        const allocated = here.reduce((s, a) => s + a.amount, 0);
+        // A goal on the whole portfolio gives way to amounts in €: it is no limit to them.
+        const available = Math.max(0, currentValue - here.filter(a => !a.whole).reduce((s, a) => s + a.amount, 0));
+        const over = allocated - currentValue;
+        const drift = Math.abs(over) < 0.01 ? 0 : over;
         return { allocated, available, drift, currentValue };
     };
 
     const getYnabGoalAllocations = (ynabGoalId: string) => {
-        return ynabGoalAllocations.filter(a => a.ynabGoalId === ynabGoalId);
+        return withWholeAmounts(ynabGoalAllocations.filter(a => a.ynabGoalId === ynabGoalId), memberGoalAllocations);
     };
 
-    const addAllocation = (input: { portfolioId: string; ynabGoalId: string; amount: number; ticker?: string; group?: boolean; allowOverallocation?: boolean }) => {
-        const { portfolioId, ynabGoalId, amount, group, allowOverallocation } = input;
-        const ticker = group ? undefined : input.ticker;
-        if (!(amount > 0)) return { ok: false as const, error: 'Amount must be greater than zero.' };
+    const addAllocation = (input: { portfolioId: string; ynabGoalId: string; amount: number; ticker?: string; group?: boolean; whole?: boolean; allowOverallocation?: boolean }) => {
+        const { portfolioId, ynabGoalId, group, whole, allowOverallocation } = input;
+        const ticker = group || whole ? undefined : input.ticker;
+        const amount = whole ? 0 : input.amount;
+        if (!whole && !(amount > 0)) return { ok: false as const, error: 'Amount must be greater than zero.' };
         if (!portfolios.some(p => p.id === portfolioId)) return { ok: false as const, error: 'Portfolio not found.' };
         if (!ynabGoals.some(g => g.id === ynabGoalId)) return { ok: false as const, error: 'Planned capex not found.' };
+        const taken = whole && wholeTakenBy({ portfolioId, group }, ynabGoalAllocations, ynabGoals, portfolios);
+        if (taken) return { ok: false as const, error: `"${taken.name}" already takes the whole of it.` };
         const summary = getPortfolioAllocationSummary(portfolioId, group);
         // On a row of an amount-mode portfolio the amount is the € the row must
         // reach, not value set aside today — it may well exceed what is held.
@@ -4163,6 +4167,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             amount,
             ...(ticker ? { ticker } : {}),
             ...(group ? { group: true } : {}),
+            ...(whole ? { whole: true } : {}),
             createdAt: now,
             updatedAt: now,
         };
@@ -4170,11 +4175,15 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { ok: true as const };
     };
 
-    const updateAllocation = (allocationId: string, input: { amount: number; ticker?: string; allowOverallocation?: boolean }) => {
-        const { amount, ticker, allowOverallocation } = input;
-        if (!(amount > 0)) return { ok: false as const, error: 'Amount must be greater than zero.' };
+    const updateAllocation = (allocationId: string, input: { amount: number; ticker?: string; whole?: boolean; allowOverallocation?: boolean }) => {
+        const { whole, allowOverallocation } = input;
+        const amount = whole ? 0 : input.amount;
+        const ticker = whole ? undefined : input.ticker;
+        if (!whole && !(amount > 0)) return { ok: false as const, error: 'Amount must be greater than zero.' };
         const existing = ynabGoalAllocations.find(a => a.id === allocationId);
         if (!existing) return { ok: false as const, error: 'Allocation not found.' };
+        const taken = whole && wholeTakenBy(existing, ynabGoalAllocations, ynabGoals, portfolios, existing.id);
+        if (taken) return { ok: false as const, error: `"${taken.name}" already takes the whole of it.` };
         const summary = getPortfolioAllocationSummary(existing.portfolioId, existing.group);
         const availableForUpdate = summary.available + existing.amount;
         const isRowTarget = !!ticker && portfolios.find(p => p.id === existing.portfolioId)?.targetMode === 'amount';
@@ -4190,6 +4199,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const next: YnabGoalAllocation = { ...a, amount, updatedAt: now };
             if (ticker) next.ticker = ticker;
             else delete next.ticker;
+            if (whole) next.whole = true;
+            else delete next.whole;
             return next;
         }));
         return { ok: true as const };

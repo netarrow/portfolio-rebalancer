@@ -628,6 +628,10 @@ export interface YnabGoalAllocation {
   group?: boolean;
   // On such a part, never stored: the allocation it comes from.
   groupAllocationId?: string;
+  // The whole portfolio (or group) is for this goal, whatever it is worth: no
+  // ticker, stored `amount` is 0. Readers get today's value in `amount`, less
+  // what is allocated there in € (utils/groupGoalAllocations).
+  whole?: boolean;
   createdAt: string;
   updatedAt: string;
 }

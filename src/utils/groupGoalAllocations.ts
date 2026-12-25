@@ -1,5 +1,6 @@
 /**
- * Goal allocations on a whole parent/child group.
+ * Goal allocations whose € per portfolio follow what is held today: the ones on
+ * a parent/child group, and the ones that take a whole portfolio (or group).
  *
  * Stored as one record (`group: true`, `portfolioId` = the parent): the goal
  * counts on the group, not on a fixed share of each member. Everything that
@@ -12,6 +13,10 @@
  * What is allocated to the members directly comes first, then the group goals
  * by date: no euro is given twice while there are others left. What the group
  * does not hold is shared by the members' value, so the parts always add up.
+ *
+ * A `whole` allocation has no amount of its own: it is worth everything held,
+ * less what is allocated there in €. On one portfolio it is read right after
+ * the amounts given to that portfolio, on a group after everything else.
  *
  * Pure. See scripts/verify-group-goal-allocations.ts.
  */
@@ -42,7 +47,25 @@ export const allocationPortfolioIds = (a: Pick<YnabGoalAllocation, 'portfolioId'
 const tierOf = (h: GroupHolding, date?: string): number =>
     h.kind === 'cash' || (h.kind === 'bond' && !!h.maturityDate && !!date && h.maturityDate <= date) ? 0 : h.kind === 'bond' ? 1 : 2;
 
-/** The same list with each group allocation replaced by its members' parts; itself when there is none. */
+/** Another active goal that takes the whole of one of the portfolios `target` counts on. */
+export const wholeTakenBy = (
+    target: Pick<YnabGoalAllocation, 'portfolioId' | 'group'>,
+    allocations: YnabGoalAllocation[], goals: YnabGoal[], portfolios: Portfolio[], exceptId?: string,
+): YnabGoal | undefined => {
+    const ids = allocationPortfolioIds(target, portfolios);
+    const taken = allocations.find(a => a.whole && a.id !== exceptId
+        && goals.some(g => g.id === a.ynabGoalId && !g.archived)
+        && allocationPortfolioIds(a, portfolios).some(id => ids.includes(id)));
+    return taken && goals.find(g => g.id === taken.ynabGoalId);
+};
+
+/** Stored allocations with the `whole` ones at today's value, read from their split. */
+export const withWholeAmounts = (stored: YnabGoalAllocation[], split: YnabGoalAllocation[]): YnabGoalAllocation[] =>
+    stored.map(a => a.whole
+        ? { ...a, amount: round(split.filter(p => p.id === a.id || p.groupAllocationId === a.id).reduce((s, p) => s + p.amount, 0)) }
+        : a);
+
+/** The same list with each group allocation replaced by its members' parts and each whole one at its value; itself when there is none. */
 export function splitGroupAllocations(input: {
     allocations: YnabGoalAllocation[];
     portfolios: Portfolio[];
@@ -52,7 +75,7 @@ export function splitGroupAllocations(input: {
     now: Date;
 }): YnabGoalAllocation[] {
     const { allocations, portfolios, goals } = input;
-    if (!allocations.some(a => a.group)) return allocations;
+    if (!allocations.some(a => a.group || a.whole)) return allocations;
     const goalById = new Map(goals.map(g => [g.id, g]));
     const portfolioById = new Map(portfolios.map(p => [p.id, p]));
     const dateOf = (a: YnabGoalAllocation) => goalById.get(a.ynabGoalId)?.targetDate?.slice(0, 10);
@@ -85,19 +108,36 @@ export function splitGroupAllocations(input: {
         return Math.max(0, ask);
     };
     // A closed goal takes nothing from the others.
-    const active = (a: YnabGoalAllocation) => { const g = goalById.get(a.ynabGoalId); return !!g && !g.archived && a.amount > EPS; };
+    const active = (a: YnabGoalAllocation) => { const g = goalById.get(a.ynabGoalId); return !!g && !g.archived && (a.whole || a.amount > EPS); };
     const byDate = (a: YnabGoalAllocation, b: YnabGoalAllocation) => (dateOf(a) ?? '9999').localeCompare(dateOf(b) ?? '9999');
 
     // What the members already owe on their own.
-    allocations.filter(a => !a.group && active(a)).sort((a, b) => Number(!a.ticker) - Number(!b.ticker) || byDate(a, b)).forEach(a => {
+    allocations.filter(a => !a.group && !a.whole && active(a)).sort((a, b) => Number(!a.ticker) - Number(!b.ticker) || byDate(a, b)).forEach(a => {
         const portfolio = portfolioById.get(a.portfolioId);
         if (!portfolio) return;
         const tickers = a.ticker && new Set((resolveGroups(portfolio).groupById[a.ticker]?.members ?? [a.ticker]).map(t => t.toUpperCase()));
         take(rowsOf(a.portfolioId).filter(r => !tickers || tickers.has(r.key.toUpperCase())), a.amount, h => tierOf(h, dateOf(a)));
     });
 
+    /** All that is left of a portfolio, to the cent and never above it. */
+    const takeAll = (id: string): number => {
+        const rows = rowsOf(id);
+        const value = rows.reduce((s, r) => s + r.left, 0);
+        rows.forEach(r => { r.left = 0; });
+        return Math.floor(value * 100 + 1e-6) / 100;
+    };
+    const wholeValue = new Map<string, number>();
+    allocations.filter(a => a.whole && !a.group).sort(byDate).forEach(a => {
+        wholeValue.set(a.id, active(a) ? takeAll(a.portfolioId) : 0);
+    });
+
     const partsOf = new Map<string, YnabGoalAllocation[]>();
-    allocations.filter(a => a.group).sort((a, b) => Number(!active(a)) - Number(!active(b)) || byDate(a, b)).forEach(a => {
+    const partOf = (a: YnabGoalAllocation, portfolioId: string, amount: number): YnabGoalAllocation => {
+        const part = { ...a, id: `${a.id}@${portfolioId}`, portfolioId, amount, groupAllocationId: a.id };
+        delete part.group;
+        return part;
+    };
+    allocations.filter(a => a.group && !a.whole).sort((a, b) => Number(!active(a)) - Number(!active(b)) || byDate(a, b)).forEach(a => {
         const ids = allocationPortfolioIds(a, portfolios);
         const rows = ids.flatMap(rowsOf);
         const got = new Map(ids.map(id => [id, 0]));
@@ -113,13 +153,12 @@ export function splitGroupAllocations(input: {
         const parts = ids.map(id => ({ id, amount: round(got.get(id)!) }));
         const largest = parts.reduce((m, p) => p.amount > m.amount ? p : m, parts[0]);
         largest.amount = round(largest.amount + a.amount - parts.reduce((s, p) => s + p.amount, 0));
-        partsOf.set(a.id, parts.filter(p => p.amount > 0).map(p => {
-            const part = { ...a, id: `${a.id}@${p.id}`, portfolioId: p.id, amount: p.amount, groupAllocationId: a.id };
-            delete part.group;
-            return part;
-        }));
+        partsOf.set(a.id, parts.filter(p => p.amount > 0).map(p => partOf(a, p.id, p.amount)));
     });
-    return allocations.flatMap(a => a.group ? partsOf.get(a.id)! : [a]);
+    allocations.filter(a => a.group && a.whole).sort(byDate).forEach(a => {
+        partsOf.set(a.id, active(a) ? allocationPortfolioIds(a, portfolios).map(id => partOf(a, id, takeAll(id))).filter(p => p.amount > 0) : []);
+    });
+    return allocations.flatMap(a => a.group ? partsOf.get(a.id)! : [a.whole ? { ...a, amount: wholeValue.get(a.id)! } : a]);
 }
 
 /** What a portfolio holds, as the split reads it. Pension funds cannot pay a goal: left out. */

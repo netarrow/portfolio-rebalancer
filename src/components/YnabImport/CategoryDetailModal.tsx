@@ -52,7 +52,7 @@ const CategoryDetailModal: React.FC<Props> = ({ position, onClose }) => {
 
     const rowLabel = (a: YnabGoalAllocation) => {
         const portfolio = portfolios.find(p => p.id === a.portfolioId);
-        if (!a.ticker) return `${portfolio?.name ?? 'Missing portfolio'}${a.group ? ' (group)' : ''}`;
+        if (!a.ticker) return `${portfolio?.name ?? 'Missing portfolio'}${a.group ? ' (group)' : ''}${a.whole ? ' · all of it' : ''}`;
         const group = portfolio?.allocationGroups?.find(g => g.id === a.ticker);
         const label = group?.label
             ?? (isVirtualBondTicker(a.ticker)
