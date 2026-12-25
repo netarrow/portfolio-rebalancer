@@ -318,6 +318,8 @@ export const detectCapex = (input: {
     goalsGroupSet: boolean;
     /** The maturity ladder: a portfolio's bonds maturing in time and its cash already pay a capex. */
     ladder?: MaturityLadder;
+    /** Where capex are paid with bonds (capexBondPortfolioIds): one assigned elsewhere needs none. */
+    bondPortfolioIds?: Set<string>;
     now: Date;
 }): OperationTodo[] => {
     const out: OperationTodo[] = [];
@@ -329,7 +331,7 @@ export const detectCapex = (input: {
     });
     const today = isoDay(input.now);
     input.goals.filter(g => !g.archived).forEach(g => {
-        const m = capexBondMatch(g, input.allocations, input.assetSettings, input.virtualBonds, input.ladder?.goals.get(g.id));
+        const m = capexBondMatch(g, input.allocations, input.assetSettings, input.virtualBonds, input.ladder?.goals.get(g.id), input.bondPortfolioIds);
         if (!m.needsSearch) return;
         out.push({
             key: `capex-bond:${g.id}`, kind: 'capex-bond', goalId: g.id, dueDate: g.targetDate?.slice(0, 10),

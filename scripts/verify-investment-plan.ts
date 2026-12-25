@@ -168,6 +168,27 @@ const pac = { planId: 'p1', name: 'PAC', dueDate: '2026-01-10', amount: 500, por
     eq('app data: capex topped up, in its portfolio', [out.capex[0].boost, out.capex[0].portfolioId], [300, 'goals']);
     eq('app data: [PRB] line first', out.capex[0].ynab.noteFirst, true);
     eq('app data: growth takes the rest', out.totals.growth, 10700);
+
+    // The same capex, assigned to the growth portfolio instead.
+    const assigned = (amount: number, cashCoverage: number) => {
+        const g = goals.map(x => ({ ...x, cashCoverage }));
+        const a = allocations.map(x => ({ ...x, portfolioId: 'core', amount }));
+        const r = buildSecurityBufferReport({
+            portfolios, settings: { minPct: 10, pyramidCredit: 0.5, roles: { core: 'growth', fund: 'emergency', goals: 'goal' } },
+            valueOf: id => values[id] ?? 0, goals: g, allocations: a, coveredOf: x => x.amount, l1Target: 10000, now: NOW,
+        });
+        return run(`assigned elsewhere ${amount}`, investmentPlanInput({
+            report: r, cashPlan: plan, fundPortfolioIds: [], accounts: [{ brokerId: 'A', amount: 12000 }], portfolios, valueOf: id => values[id] ?? 0,
+            goals: g, allocations: a, virtualBonds: [], pacPlans: [], pacExecutions: [], priceOf: () => 0, now: NOW,
+        }).input);
+    };
+    const full = assigned(20000, 0);
+    eq('assigned elsewhere in full: no money, no bond', [full.totals.security, full.capex.length], [0, 0]);
+    const saved = assigned(20000, 3000);
+    eq('nor a bond with the cash it has saved', saved.capex.reduce((s, c) => s + c.bondAmount, 0), 0);
+    const part = assigned(5000, 0);
+    // 8,000 by now, 5,000 of it assigned elsewhere.
+    eq('assigned elsewhere in part: only the rest', [part.capex[0].amount, part.capex[0].toSearch], [3000, 3000]);
 }
 
 // ── Figures typed by hand ──────────────────────────────────────────────

@@ -13,6 +13,7 @@ import { wantsInvestedTag } from '../../utils/ynabCapexNotes';
 import { buildRevaluationPreview, suggestReassignments } from '../../utils/ynabWriteBack';
 import { checkYnabGuardBudget } from '../../utils/ynabWriteGuard';
 import { buildGoalRow, formatCurrencyExact } from '../YnabGoals/goalRows';
+import { capexBondPortfolioIds } from '../../utils/capexBondMatch';
 import { useTrackingPlan } from '../YnabTracking/useTrackingPlan';
 import { useMaturityLadder } from '../YnabGoals/useMaturityLadder';
 import { useCashPlan } from '../YnabImport/useCashPlan';
@@ -44,7 +45,7 @@ export const useOperationsTodos = (now: Date) => {
         ynabAccountMappings, azureConfig, operations,
         ynabMigratedBrokerIds, ynabTrackingConfig, ynabWriteLog,
         goals, goalModeTargets, goalFlowPortfolioStates, relocationQueue,
-        priceHistory, freeCommissionPeriods, ynabSpendingHistoryByBudget,
+        priceHistory, freeCommissionPeriods, ynabSpendingHistoryByBudget, securityBufferSettings: { roles },
     } = usePortfolio();
     const { ladder } = useMaturityLadder();
     const cashPlan = useCashPlan();
@@ -127,6 +128,7 @@ export const useOperationsTodos = (now: Date) => {
             ...detectCapex({
                 goals: ynabGoals, allocations: ynabGoalAllocations, assetSettings: effectiveAssetSettings, virtualBonds,
                 tagOf, goalsGroupSet: !!ynabConfig?.goalsGroupId, ladder, now,
+                bondPortfolioIds: capexBondPortfolioIds(portfolios, roles),
             }),
             ...detectSyncs({
                 goalsGroupSet: !!ynabConfig?.goalsGroupId, lastGoalsSyncAt: ynabConfig?.lastGoalsSyncAt,
@@ -158,7 +160,7 @@ export const useOperationsTodos = (now: Date) => {
     }, [cashPlan, wealth, ynabSpendingHistoryByBudget, investment.plan, sinking, pacPlans, pacExecutions, priceTickers, marketData, brokers, ynabAccountMappings, operations, portfolios, scopedTransactions,
         effectiveAssetSettings, scopedBrokers, virtualBonds, transactions, ynabGoals, ynabGoalAllocations, tagOf, ynabConfig,
         azureConfig, reserveAllocatedCash, assetSettings, goals, goalModeTargets, goalFlowPortfolioStates, relocationQueue, ladder,
-        heldTickers, priceHistory, freeCommissionPeriods, tracking.accounts, tracking.plan, guard.ok, writebackInUse, ynabTrackingConfig, ynabWriteLog, now]);
+        heldTickers, priceHistory, freeCommissionPeriods, tracking.accounts, tracking.plan, guard.ok, writebackInUse, ynabTrackingConfig, ynabWriteLog, roles, now]);
 
     const todos = useMemo(() => visibleTodos(detected, operations, now), [detected, operations, now]);
 

@@ -5,7 +5,7 @@ import { isVirtualBondTicker, getVirtualBondId } from '../../types';
 import { pinnedAllocationCoverage } from '../../utils/goalAllocationCoverage';
 import GoalSetupModal from './GoalSetupModal';
 import CapexBondModal from './CapexBondModal';
-import { capexBondMatch, type CapexBondMatch } from '../../utils/capexBondMatch';
+import { capexBondMatch, capexBondPortfolioIds, type CapexBondMatch } from '../../utils/capexBondMatch';
 import { suggestReassignments } from '../../utils/ynabWriteBack';
 import { useTrackingPlan } from '../YnabTracking/useTrackingPlan';
 import CapexSyncModal from '../YnabTracking/CapexSyncModal';
@@ -49,6 +49,7 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
         listYnabCategoryGroups,
         setYnabGoalsGroup,
         wealthPlanSettings: { horizonYears },
+        securityBufferSettings: { roles },
     } = usePortfolio();
 
     // The YNAB category group the planned capex are read from. Picked here,
@@ -104,9 +105,10 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
     const { ladder } = useMaturityLadder();
     // Tied to a specific bond, or to the portfolio as a whole (then a bond
     // maturing before the capex date is still to find).
+    const bondPortfolioIds = useMemo(() => capexBondPortfolioIds(portfolios, roles), [portfolios, roles]);
     const bondMatchOf = (goalId: string): CapexBondMatch | null => {
         const g = ynabGoals.find(x => x.id === goalId);
-        return g ? capexBondMatch(g, ynabGoalAllocations, effectiveAssetSettings, virtualBonds, ladder.goals.get(g.id)) : null;
+        return g ? capexBondMatch(g, ynabGoalAllocations, effectiveAssetSettings, virtualBonds, ladder.goals.get(g.id), bondPortfolioIds) : null;
     };
     const capexSync = useCapexSync();
     const groupPicker = ynabConfig && (
@@ -770,6 +772,7 @@ const BondMatchLine: React.FC<{ m: CapexBondMatch | null; iso: string; onSearch:
     if (!m) return null;
     const detail = m.bonds.map(b => `${formatCurrency(b.amount, iso)} on ${b.label}${b.maturityDate ? `, matures ${b.maturityDate}` : ''}${b.late ? ' (too late)' : ''}${b.planned ? ' (to buy)' : ''}`)
         .concat(m.generic > 0.5 ? [`${formatCurrency(m.generic, iso)} on the portfolio, no bond chosen`] : [])
+        .concat(m.elsewhere > 0.5 ? [`${formatCurrency(m.elsewhere, iso)} on another portfolio, no bond needed`] : [])
         .join('\n');
     if (m.needsSearch) {
         return (

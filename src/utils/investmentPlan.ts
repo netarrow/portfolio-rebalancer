@@ -325,9 +325,10 @@ export const buildInvestmentPlan = (input: InvestmentPlanInput): InvestmentPlan 
         const amount = round(o.given + o.boost);
         spend({ level: 'security', label: o.c.name, portfolioId: o.form === 'bond' ? o.c.portfolioId : undefined, goalId: o.c.goalId, dueDate: o.c.date, amount });
         const cash = round(Math.max(0, o.c.cash) + amount);
-        const bondAmount = o.form === 'bond' ? Math.floor((cash + EPS) / rules.lot) * rules.lot : 0;
         const investedBefore = Math.max(0, o.c.funded - Math.max(0, o.c.cash));
         const before = round(Math.max(0, o.c.target - investedBefore));
+        // Never bonds for what is already invested for it, wherever that is.
+        const bondAmount = o.form === 'bond' ? Math.floor((Math.min(cash, before) + EPS) / rules.lot) * rules.lot : 0;
         // Bonds planned earlier keep their cash in YNAB until they are bought.
         const toSearch = round(Math.max(0, bondAmount - Math.max(0, o.c.plannedBonds)));
         const target = round(Math.max(0, before - toSearch));
@@ -508,6 +509,9 @@ export const investmentPlanInput = (input: {
     const cashAt = new Map<string, string>();
     input.cashPlan?.accounts.forEach(a => a.layers.forEach(l => l.items.forEach(i => cashAt.set(i.id, a.brokerId))));
     const goalPortfolios = portfolios.filter(p => report.roleOf[p.id] === 'goal');
+    // The report counts GOAL portfolios only; here a capex assigned to another
+    // portfolio is paid by it, and asks for no money nor bond for that part.
+    const elsewhere = new Map(report.warnings.flatMap(w => w.kind === 'funding-outside-goal-portfolios' ? [[w.goalId, w.amount] as const] : []));
 
     return {
         warnings: differ.length > 0 && input.fundPortfolioIds.length > 0 ? [{ kind: 'fund-portfolios-differ', portfolioIds: differ }] : [],
@@ -528,7 +532,7 @@ export const investmentPlanInput = (input: {
                 const used = goalPortfolios.filter(p => own.some(a => a.portfolioId === p.id));
                 const portfolio = used.find(p => p.targetMode === 'amount') ?? goalPortfolios.find(p => p.targetMode === 'amount') ?? used[0] ?? goalPortfolios[0];
                 return {
-                    goalId: r.id, name: r.name, target: r.amount, date: r.targetDate.slice(0, 10), cycleYears: r.cycleYears, funded: round(r.funded - spoken),
+                    goalId: r.id, name: r.name, target: r.amount, date: r.targetDate.slice(0, 10), cycleYears: r.cycleYears, funded: round(r.funded + (elsewhere.get(r.id) ?? 0) - spoken),
                     cash: round(cash - spoken),
                     plannedBonds: round(Math.max(0, planned.reduce((s, a) => s + a.amount, 0) - spoken)),
                     ...(cashAt.has(r.id) ? { cashAt: cashAt.get(r.id) } : {}),

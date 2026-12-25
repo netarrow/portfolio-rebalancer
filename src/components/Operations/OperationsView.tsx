@@ -4,7 +4,7 @@ import { usePortfolio } from '../../context/PortfolioContext';
 import type { BrokerLiquiditySyncRow, OperationRecord, Transaction } from '../../types';
 import type { OperationTodo } from '../../utils/operationsQueue';
 import { OPERATION_ICON as KIND_ICON, useOperationsTodos } from './useOperationsTodos';
-import { capexBondMatch } from '../../utils/capexBondMatch';
+import { capexBondMatch, capexBondPortfolioIds } from '../../utils/capexBondMatch';
 import { formatCurrencyExact } from '../YnabGoals/goalRows';
 import { isToolGoal } from '../../utils/toolGoals';
 import { useCapexSync } from '../YnabImport/useCapexSync';
@@ -46,6 +46,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
         syncToAzure, refreshPrices, prepareBrokerLiquiditySync,
         applyBrokerLiquiditySync, adjustBrokerLiquidity, addTransactionsBulk, concretizeVirtualBond, operations, recordOperation,
         setRelocationQueue, consumePortfolioCash, refreshHistory, updateAssetSettings, setAssetMaturities, addAllocation, adjustYnabGoalCash, markGoalPaid,
+        securityBufferSettings: { roles },
     } = usePortfolio();
     const currencyIso = ynabConfig?.currencyIso || 'EUR';
     const fmt = (v: number) => formatCurrencyExact(v, currencyIso);
@@ -433,7 +434,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
             )}
             {active?.kind === 'capex-notes' && <CapexNotesModal tagOf={tagOf} onClose={closeAndSettle} />}
             {active?.kind === 'capex-bond' && activeGoal && (() => {
-                const m = capexBondMatch(activeGoal, ynabGoalAllocations, effectiveAssetSettings, virtualBonds, ladder.goals.get(activeGoal.id));
+                const m = capexBondMatch(activeGoal, ynabGoalAllocations, effectiveAssetSettings, virtualBonds, ladder.goals.get(activeGoal.id), capexBondPortfolioIds(portfolios, roles));
                 return <CapexBondModal goal={activeGoal} gap={m.toMatch} plannedIncluded currencyIso={currencyIso} onClose={closeAndSettle} />;
             })()}
             {active?.kind === 'virtual-bond' && activeBond && (
