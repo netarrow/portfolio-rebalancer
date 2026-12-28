@@ -155,6 +155,9 @@ const ReassignModal: React.FC<Props> = ({ plan, accounts, format, initial, onClo
                                 <span className="rsm-strong">{format(preview.cost)}</span>
                             </div>
                             <div className="rsm-small">value today {format(preview.amount)} · P/L {signed(preview.amount - preview.cost)}</div>
+                            {Math.abs(preview.amount - preview.requested) >= 0.01 && (
+                                <div className="rsm-small">Rounded from {format(preview.requested)} to units that can be bought or sold.</div>
+                            )}
                             <div className="rsm-small">{preview.memo}</div>
                         </div>
                         <ul className="rsm-pieces">

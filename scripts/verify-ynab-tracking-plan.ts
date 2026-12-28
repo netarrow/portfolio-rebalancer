@@ -125,22 +125,22 @@ check('type B: securities + cash', [broker('fin')?.securities, broker('fin')?.ca
 check('realignment = expected − YNAB balance', [broker('bank')?.realignment, broker('fin')?.realignment, broker('pens')?.realignment], [0, 400, 100]);
 
 console.log('Goal accounts');
-check('goal pinned to an asset: split by broker value', dest('goal:g-bath')?.pieces.map(p => [p.brokerId, Math.round(p.value)]), [['bank', 2000], ['fin', 1000]]);
-check('goal pinned to an asset: units follow the price', dest('goal:g-bath')?.pieces.map(p => Math.round(p.quantity * 100) / 100), [16.67, 8.33]);
-check('goal latent tax at 26% on its share of the gain', dest('goal:g-bath')?.latentTax, 216.67);
-check('goal net = gross − latent tax', dest('goal:g-bath')?.net, 2783.33);
+check('goal pinned to an asset: split by broker value', dest('goal:g-bath')?.pieces.map(p => [p.brokerId, Math.round(p.value)]), [['bank', 2160], ['fin', 1080]]);
+check('goal pinned to an asset: whole units', dest('goal:g-bath')?.pieces.map(p => Math.round(p.quantity * 100) / 100), [18, 9]);
+check('goal latent tax at 26% on its share of the gain', dest('goal:g-bath')?.latentTax, 234);
+check('at least its amount after tax', [dest('goal:g-bath')?.net, dest('goal:g-bath')?.netTarget], [3006, 3000]);
 check('goal on a whole portfolio', [dest('goal:g-car')?.value, dest('goal:g-car')?.latentTax], [2000, 0]);
 check('over-allocated claim capped at the holding', dest('goal:g-over')?.value, 900);
 check('unbacked goal gets no account', dest('goal:g-tent'), undefined);
 check('excluded-broker goal gets no account', dest('goal:g-kid'), undefined);
 check('archived goal ignored', dest('goal:g-old'), undefined);
-check('linked goal account balance compared', dest('goal:g-bath')?.accountDifference, 3000);
+check('linked goal account balance compared', dest('goal:g-bath')?.accountDifference, 3240);
 
 check('cash staying in the broker account: compared after the split', [dest('cash:fin')?.accountDifference, dest('cash:fin')?.sharesSourceAccount], [400, true]);
 check('pension left in place: no outflow, plain comparison', [dest('portfolio:pension')?.accountDifference, dest('portfolio:pension')?.sharesSourceAccount], [100, undefined]);
 
 console.log('Portfolio accounts');
-check('parent + child merged, minus goal shares', [dest('portfolio:growth')?.value, dest('portfolio:growth')?.memberNames], [15000, ['Growth', 'Satellite']]);
+check('parent + child merged, minus goal shares', [dest('portfolio:growth')?.value, dest('portfolio:growth')?.memberNames], [14760, ['Growth', 'Satellite']]);
 check('standalone portfolio, minus goal shares', dest('portfolio:safe')?.value, 3000);
 check('illiquid-only portfolio reads as pension', [dest('portfolio:pension')?.kind, dest('portfolio:pension')?.accountName, dest('portfolio:pension')?.value], ['pension', '🏛 Pension', 2500]);
 check('type B cash account', [dest('cash:fin')?.kind, dest('cash:fin')?.accountName, dest('cash:fin')?.value], ['broker-cash', '💵 Beta Broker', 1000]);
@@ -153,11 +153,11 @@ check('balanced', plan.balanced, true);
 
 console.log('Migration');
 check('type A broker', migration('bank')?.transfers.map(t => [t.toKey, t.amount, t.staysInPlace]), [
-    ['portfolio:growth', 10000, false], ['goal:g-bath', 2000, false],
+    ['portfolio:growth', 9840, false], ['goal:g-bath', 2160, false],
 ]);
 check('type B broker: cash stays in place', migration('fin')?.transfers.map(t => [t.toKey, t.amount, t.staysInPlace]), [
-    ['portfolio:growth', 5000, false], ['portfolio:safe', 3000, false], ['goal:g-car', 2000, false],
-    ['goal:g-bath', 1000, false], ['cash:fin', 1000, true], ['goal:g-over', 900, false],
+    ['portfolio:growth', 4920, false], ['portfolio:safe', 3000, false], ['goal:g-car', 2000, false],
+    ['goal:g-bath', 1080, false], ['cash:fin', 1000, true], ['goal:g-over', 900, false],
 ]);
 check('migration total = broker expected', migration('fin')?.total, 12900);
 check('pension account stays as it is', migration('pens')?.transfers.map(t => [t.toKey, t.staysInPlace]), [['portfolio:pension', true]]);
@@ -175,7 +175,7 @@ check('family broker forced in, pension forced out', forced.brokers.map(b => [b.
 check('forced-in family broker adds its goal and a missing-source warning', [
     forced.destinations.find(d => d.key === 'goal:g-kid')?.value,
     forced.warnings.some(w => w.kind === 'missing-source'),
-], [300, true]);
+], [360, true]);
 check('still balanced', forced.balanced, true);
 
 console.log('Without YNAB accounts loaded');

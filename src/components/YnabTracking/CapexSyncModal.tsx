@@ -111,13 +111,13 @@ const CapexSyncModal: React.FC<Props> = ({ plan, accounts, loadAccounts, format,
                     <span className="csm-writes">Writes to YNAB</span>
                 </div>
                 <p className="csm-hint">
-                    The capex allocations changed: these moves bring the accounts by purpose back in line, in units with their cost basis,
+                    These moves leave each capex enough whole units to have its amount after tax; the returns it already made stay with it. They carry units with their cost basis
                     and create the capex accounts that are missing. Each is written as its own entry, dated {date}, and can be rolled back from YNAB Writeback.
                 </p>
 
                 {!fresh && <p className="csm-hint">Loading the YNAB accounts…</p>}
                 {fresh && rows.length === 0 && (
-                    <p className="csm-ok">Nothing to update: every capex account already holds what its allocations ask.</p>
+                    <p className="csm-ok">Nothing to update: every capex account already has its amount after tax.</p>
                 )}
 
                 {fresh && rows.length > 0 && (
@@ -138,7 +138,7 @@ const CapexSyncModal: React.FC<Props> = ({ plan, accounts, loadAccounts, format,
                                             {nameOf(s.fromKey)} → {nameOf(s.toKey)}
                                             {preview.createAccounts.length > 0 && <span className="csm-new"> new account</span>}
                                         </span>
-                                        <strong>{format(s.amount)}</strong>
+                                        <strong>{format(ready ? preview.amount : s.amount)}</strong>
                                     </label>
                                     {!ready && <div className="csm-block">{preview.blockers.join(' ') || 'Nothing to move.'}</div>}
                                     {r && <div className={r.ok ? 'csm-done' : 'csm-block'}>{r.ok ? '✓ ' : '✗ '}{r.message}</div>}

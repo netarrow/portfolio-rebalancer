@@ -18,7 +18,9 @@
  * How a goal's share ("quota") of the holdings is worked out, from the YNAB
  * goal allocations as they stand:
  *  - an allocation covers `coveredBy(a)` € — its own amount, or for a row of an
- *    amount-mode portfolio its share of what the row holds;
+ *    amount-mode portfolio its share of what the row holds. That is what must be
+ *    left AFTER the capital-gains tax, so the units taken are worth more than it
+ *    when there is a gain;
  *  - pinned to an asset or a market group, that value is taken from the
  *    holdings of those tickers in the allocation's portfolio, pro rata to what
  *    each holding is worth, whichever broker holds it;
@@ -28,8 +30,14 @@
  *  - only a goal due within the horizon (Goal Pyramid, 7 years by default) takes
  *    its share out: further out, or with no date, it stays on its portfolio's
  *    account until the date gets near.
- * The share is then expressed in units of each holding (quantity and cost
- * basis), so the goal's value follows the market from here on.
+ *  - the share is a number of units that can be bought or sold: whole shares, or
+ *    whole lots of a bond, rounded up so the goal never falls below its amount.
+ *    Only a holding already owned in fractions is split in fractions.
+ * The share is expressed in units of each holding (quantity and cost basis), so
+ * the goal's value follows the market from here on. Once a migration has frozen
+ * it, the returns stay with the goal: units leave it only when its allocations
+ * are cut, in proportion (returns included), and are added only when it falls
+ * below its amount after tax. See wantedUnits below.
  */
 import type {
     AssetDefinition,
@@ -45,6 +53,8 @@ import type {
 } from '../types';
 import { isVirtualBondTicker } from '../types';
 import { calculateAssets, isCashTicker } from './portfolioCalculations';
+import { lotUnitsFor } from './amountTargets';
+import { ceilToLot, roundLots, tradableLot } from './tradableLots';
 import { resolveGroups } from './allocationGroups';
 import { buildPortfolioTree } from './portfolioGroups';
 import { pinnedAllocationCoverage } from './goalAllocationCoverage';
@@ -89,6 +99,7 @@ export interface TrackingHolding {
     value: number;
     cost: number;             // quantity × average price
     taxRate: number;          // capital-gains rate of its asset class
+    lot: number;              // units it trades in; 0 = held in fractions
 }
 
 /** A slice of a holding attributed to one destination. */
@@ -123,12 +134,21 @@ export interface TrackingDestination {
     brokerId?: string;
     value: number;            // gross market value (or cash)
     /**
-     * What the goal allocations ask this account to hold. Equal to `value`
+     * What this account should hold: enough units to leave a goal its amount
+     * after tax, plus the returns of the ones it already has. Equal to `value`
      * until a broker is migrated: from then on `value` follows the frozen
      * shares (units × price), and a gap between the two is what a
      * reassignment would move.
      */
     desiredValue: number;
+    /** The same in units, by holding key. */
+    desiredUnits: Record<string, number>;
+    /** Goals: € its allocations ask of each holding, after tax. */
+    asked: Record<string, number>;
+    /** Goals: the € that were asked when its frozen shares moved in, by holding. */
+    frozenAsked: Record<string, number>;
+    /** Goals with an amount (not a whole portfolio): € that must be left after tax. */
+    netTarget?: number;
     /**
      * The part of `value` already in YNAB: the pieces at migrated brokers.
      * It is what a revaluation brings the account to (gross), with its own
@@ -286,15 +306,20 @@ export interface TrackingPlanInput {
 export const quoteHoldingKey = (q: Pick<YnabGoalQuote, 'portfolioId' | 'brokerId' | 'ticker'>) =>
     `${q.portfolioId}|${q.brokerId}|${q.ticker}`;
 
-/** Sums the ledger: units and cost each goal holds of each holding. */
-export function currentGoalQuotes(ledger: YnabGoalQuote[]): Map<string, Map<string, { quantity: number; cost: number }>> {
-    const out = new Map<string, Map<string, { quantity: number; cost: number }>>(); // holdingKey -> goalId -> units
+/**
+ * Sums the ledger: units and cost each goal holds of each holding, and the €
+ * they were moved in for. A movement recorded before that was kept counts for
+ * its cost on the way in, for its share of the units on the way out.
+ */
+export function currentGoalQuotes(ledger: YnabGoalQuote[]): Map<string, Map<string, { quantity: number; cost: number; asked: number }>> {
+    const out = new Map<string, Map<string, { quantity: number; cost: number; asked: number }>>(); // holdingKey -> goalId -> units
     for (const q of ledger) {
         const key = quoteHoldingKey(q);
         let byGoal = out.get(key);
         if (!byGoal) { byGoal = new Map(); out.set(key, byGoal); }
-        const cur = byGoal.get(q.goalId) ?? { quantity: 0, cost: 0 };
-        byGoal.set(q.goalId, { quantity: cur.quantity + q.quantity, cost: cur.cost + q.cost });
+        const cur = byGoal.get(q.goalId) ?? { quantity: 0, cost: 0, asked: 0 };
+        const asked = q.asked ?? (q.quantity >= 0 ? q.cost : cur.quantity > 0 ? cur.asked * q.quantity / cur.quantity : 0);
+        byGoal.set(q.goalId, { quantity: cur.quantity + q.quantity, cost: cur.cost + q.cost, asked: Math.max(0, cur.asked + asked) });
     }
     for (const [key, byGoal] of out) {
         for (const [goalId, v] of byGoal) if (Math.abs(v.quantity) < 1e-9) byGoal.delete(goalId);
@@ -367,6 +392,8 @@ export function buildTrackingHoldings(input: Pick<TrackingPlanInput, 'transactio
         const { assets } = calculateAssets(txs, input.assetSettings, input.marketData);
         for (const a of assets) {
             if (!(a.quantity > 1e-9) || !(a.currentValue > 0)) continue;
+            const price = a.currentPrice ?? (a.currentValue / a.quantity);
+            const assetClass = resolveAssetClass(a, input.assetSettings);
             out.push({
                 key: `${portfolioId}|${brokerId}|${a.ticker}`,
                 portfolioId,
@@ -374,14 +401,141 @@ export function buildTrackingHoldings(input: Pick<TrackingPlanInput, 'transactio
                 ticker: a.ticker,
                 label: a.label || a.ticker,
                 quantity: a.quantity,
-                price: a.currentPrice ?? (a.currentValue / a.quantity),
+                price,
                 value: a.currentValue,
                 cost: a.quantity * a.averagePrice,
-                taxRate: capitalGainsRate(resolveAssetClass(a, input.assetSettings)),
+                taxRate: capitalGainsRate(assetClass),
+                // A pension fund is always in fractions.
+                lot: assetClass === 'PensionFund' ? 0 : tradableLot(a.quantity, lotUnitsFor(a.ticker, price, input.assetSettings)),
             });
         }
     }
     return out.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+const unitPrice = (h: TrackingHolding): number => h.value / h.quantity;
+/** What one unit leaves once sold: its price less the tax on its gain. */
+const unitNet = (h: TrackingHolding): number =>
+    unitPrice(h) - Math.max(0, unitPrice(h) - h.cost / h.quantity) * h.taxRate;
+
+type UnitsByGoal = Map<string, Map<string, number>>; // holdingKey -> goalId -> units
+
+/**
+ * The units each goal should hold of each holding.
+ *
+ * `claims` are the exact units that leave each goal its amount after tax. Where
+ * nothing is migrated they are rounded to tradable lots, upwards. At a migrated
+ * broker the goal starts from the units it holds: it keeps them all, whatever
+ * they are worth, unless its allocations now ask less than when the units moved
+ * in — then it gives back the units that came with the difference, returns
+ * included, starting from the holdings it is no longer allocated to. Units are
+ * added only when what it keeps is below its amount after tax.
+ */
+function wantedUnits(input: {
+    holdings: TrackingHolding[];
+    claims: UnitsByGoal;
+    asked: UnitsByGoal;
+    /** holdingKey -> goal that takes all the others leave of it. */
+    wholeOf: Map<string, string>;
+    /** Units claimed by goals too far away: a whole-portfolio goal leaves them there. */
+    reserved: Map<string, number>;
+    held: Map<string, Map<string, { quantity: number; cost: number; asked: number }>>;
+    isMigrated: (h: TrackingHolding) => boolean;
+    isIncluded: (h: TrackingHolding) => boolean;
+}): UnitsByGoal {
+    const { holdings, claims, asked, wholeOf, reserved, held, isMigrated, isIncluded } = input;
+    const out: UnitsByGoal = new Map(holdings.map(h => [h.key, new Map<string, number>()]));
+    const free = (h: TrackingHolding) => Math.max(0, h.quantity - [...out.get(h.key)!.values()].reduce((s, v) => s + v, 0));
+    const add = (h: TrackingHolding, goalId: string, units: number) => {
+        const m = out.get(h.key)!;
+        if (units > 1e-9) m.set(goalId, (m.get(goalId) ?? 0) + units);
+    };
+    const goalIds = new Set<string>();
+    for (const m of [...claims.values(), ...held.values()]) for (const id of m.keys()) goalIds.add(id);
+
+    /** Units worth `need` € after tax: from the holdings where the goal has less than it claims, then from any of these. */
+    const topUp = (own: TrackingHolding[], goalId: string, need: number): Map<string, number> => {
+        const rows = own.map(h => {
+            const max = free(h);
+            return { h, max, lacking: Math.min(max, Math.max(0, claims.get(h.key)!.get(goalId)! - (out.get(h.key)!.get(goalId) ?? 0))) };
+        });
+        const lacking = rows.reduce((s, r) => s + r.lacking * unitNet(r.h), 0);
+        const room = rows.reduce((s, r) => s + (r.max - r.lacking) * unitNet(r.h), 0);
+        const first = lacking > 0 ? Math.min(1, need / lacking) : 0;
+        const then = room > 0 ? Math.min(1, Math.max(0, need - lacking) / room) : 0;
+        return roundLots(rows.map(r => ({
+            key: r.h.key, units: r.lacking * first + (r.max - r.lacking) * then, max: r.max, lot: r.h.lot, unitValue: unitNet(r.h),
+        })), need, 'up');
+    };
+
+    // Not migrated yet: the claims, in whole lots. An excluded broker rounds on
+    // its own, so it never makes up for what an included one should hold.
+    for (const included of [true, false]) for (const goalId of goalIds) {
+        const own = holdings.filter(h => !isMigrated(h) && isIncluded(h) === included && claims.get(h.key)?.has(goalId));
+        const items = own.map(h => ({ key: h.key, units: claims.get(h.key)!.get(goalId)!, max: free(h), lot: h.lot, unitValue: unitNet(h) }));
+        const units = roundLots(items, items.reduce((s, i) => s + i.units * i.unitValue, 0), 'up');
+        own.forEach(h => add(h, goalId, units.get(h.key) ?? 0));
+    }
+    // A holding claimed by several goals can leave one short: the others make up for it.
+    for (const included of [true, false]) for (const goalId of goalIds) {
+        const own = holdings.filter(h => !isMigrated(h) && isIncluded(h) === included && claims.get(h.key)?.has(goalId));
+        const need = own.reduce((s, h) => s + (asked.get(h.key)?.get(goalId) ?? 0) - (out.get(h.key)!.get(goalId) ?? 0) * unitNet(h), 0);
+        if (!(need > EPS)) continue;
+        const units = topUp(own, goalId, need);
+        own.forEach(h => add(h, goalId, units.get(h.key) ?? 0));
+    }
+
+    // Migrated: what each goal keeps of the units it holds.
+    const migrated = holdings.filter(isMigrated);
+    const mine = (h: TrackingHolding, goalId: string) => wholeOf.get(h.key) !== goalId;
+    const keptNet = new Map<string, number>();
+    const keep: { h: TrackingHolding; goalId: string; net: number }[] = [];
+    for (const goalId of goalIds) {
+        const own = migrated.filter(h => mine(h, goalId));
+        const asks = own.reduce((s, h) => s + (asked.get(h.key)?.get(goalId) ?? 0), 0);
+        if (!(asks > EPS)) continue;
+        const pieces = own.flatMap(h => { const v = held.get(h.key)?.get(goalId); return v ? [{ h, v }] : []; });
+        const askedThen = pieces.reduce((s, p) => s + p.v.asked, 0);
+        // One holding at a time, in a fixed order: the moves that follow can be
+        // written in any order, and end up in the same place.
+        let cut = asks < askedThen - 0.5 ? askedThen - asks : 0;
+        const stillAsked = (h: TrackingHolding) => Number((asked.get(h.key)?.get(goalId) ?? 0) > 0);
+        pieces.sort((a, b) => stillAsked(a.h) - stillAsked(b.h) || a.h.key.localeCompare(b.h.key));
+        for (const { h, v } of pieces) {
+            const part = Math.min(cut, v.asked);
+            cut -= part;
+            add(h, goalId, v.asked > 0 ? v.quantity * (1 - part / v.asked) : v.quantity);
+            const net = unitPrice(h) - Math.max(0, unitPrice(h) - v.cost / v.quantity) * h.taxRate;
+            keep.push({ h, goalId, net });
+        }
+    }
+    for (const { h, goalId, net } of keep) {
+        const units = out.get(h.key)!.get(goalId) ?? 0;
+        const up = ceilToLot(units, h.lot) - units;
+        if (up > 1e-9 && up <= free(h) + 1e-9) add(h, goalId, up);
+        keptNet.set(goalId, (keptNet.get(goalId) ?? 0) + (out.get(h.key)!.get(goalId) ?? 0) * net);
+    }
+    // …and what it lacks to have its amount after tax: first its fair part
+    // of holdings claimed by several goals, then the full amount if units are
+    // still free (what it keeps can sit in other holdings).
+    for (const full of [false, true]) for (const goalId of goalIds) {
+        const own = migrated.filter(h => claims.get(h.key)?.has(goalId));
+        const wanted = own.reduce((s, h) => s + (full ? asked.get(h.key)?.get(goalId) ?? 0 : claims.get(h.key)!.get(goalId)! * unitNet(h)), 0);
+        const need = wanted - (keptNet.get(goalId) ?? 0);
+        if (!(need > EPS)) continue;
+        const units = topUp(own, goalId, need);
+        own.forEach(h => add(h, goalId, units.get(h.key) ?? 0));
+        keptNet.set(goalId, (keptNet.get(goalId) ?? 0) + own.reduce((s, h) => s + (units.get(h.key) ?? 0) * unitNet(h), 0));
+    }
+
+    // A whole portfolio takes what the others leave of each holding.
+    for (const h of holdings) {
+        const goalId = wholeOf.get(h.key);
+        if (!goalId) continue;
+        const left = Math.max(0, free(h) - (reserved.get(h.key) ?? 0));
+        add(h, goalId, reserved.get(h.key) && h.lot > 0 ? Math.floor(left / h.lot + 1e-6) * h.lot : left);
+    }
+    return out;
 }
 
 export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
@@ -409,12 +563,23 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
         goals,
         virtualBonds: input.virtualBonds,
     });
-    // holdingKey -> goalId -> € claimed
-    const claims = new Map<string, Map<string, number>>();
-    const addClaim = (holdingKey: string, goalId: string, value: number) => {
-        let byGoal = claims.get(holdingKey);
-        if (!byGoal) { byGoal = new Map(); claims.set(holdingKey, byGoal); }
+    // Units each goal needs of each holding to have its amount after tax, and
+    // the € (after tax) its allocations ask of it.
+    const claims: UnitsByGoal = new Map();
+    const asked: UnitsByGoal = new Map();
+    const addTo = (map: UnitsByGoal, holdingKey: string, goalId: string, value: number) => {
+        let byGoal = map.get(holdingKey);
+        if (!byGoal) { byGoal = new Map(); map.set(holdingKey, byGoal); }
         byGoal.set(goalId, (byGoal.get(goalId) ?? 0) + value);
+    };
+    const claimedValue = new Map<string, number>(); // holdingKey -> € covered, before tax is added
+    const wholeOf = new Map<string, string>();
+
+    // Too far away, or undated: its share stays on the portfolio's account.
+    const now = input.now ?? new Date();
+    const beyondHorizon = (goalId: string): boolean => {
+        const goal = goalById.get(goalId);
+        return !!goal && input.horizonYears !== undefined && !withinHorizon(goal.targetDate, now, input.horizonYears);
     };
 
     // A whole portfolio is read last: it is what the others leave of each holding.
@@ -438,47 +603,53 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
             continue;
         }
         if (a.whole) {
-            eligible.forEach(h => {
-                const rest = h.value - [...(claims.get(h.key)?.values() ?? [])].reduce((s, v) => s + v, 0);
-                if (rest > 0) addClaim(h.key, goal.id, rest);
-            });
+            if (!beyondHorizon(goal.id)) eligible.forEach(h => { if (!wholeOf.has(h.key)) wholeOf.set(h.key, goal.id); });
             continue;
         }
-        eligible.forEach(h => addClaim(h.key, goal.id, value * (h.value / total)));
+        // The same fraction of every holding, large enough to leave `value`
+        // once each one has paid its own tax.
+        const share = value / eligible.reduce((s, h) => s + h.quantity * unitNet(h), 0);
+        eligible.forEach(h => {
+            addTo(claims, h.key, goal.id, h.quantity * share);
+            addTo(asked, h.key, goal.id, a.amount * (h.value / total));
+            claimedValue.set(h.key, (claimedValue.get(h.key) ?? 0) + value * (h.value / total));
+        });
     }
 
-    // A holding never gives away more than it is worth.
+    // A holding never gives away more than there is.
     for (const [holdingKey, byGoal] of claims) {
         const h = holdingByKey.get(holdingKey)!;
-        const claimed = [...byGoal.values()].reduce((s, v) => s + v, 0);
+        const units = [...byGoal.values()].reduce((s, v) => s + v, 0);
+        if (units > h.quantity) {
+            for (const [goalId, v] of byGoal) byGoal.set(goalId, v * h.quantity / units);
+        }
+        const claimed = claimedValue.get(holdingKey) ?? 0;
         if (claimed > h.value + EPS) {
-            const ratio = h.value / claimed;
-            for (const [goalId, v] of byGoal) byGoal.set(goalId, v * ratio);
             warn('over-allocated',
                 `${h.label} in ${portfolioName(h.portfolioId)} at ${brokerName(h.brokerId)} is worth ${cents(h.value)} € but capex items claim ${cents(claimed)} €: every claim is scaled down by the same ratio.`);
         }
     }
 
-    // Too far away, or undated: its share stays on the portfolio's account.
-    // Dropped only now, so a `whole` allocation does not take it for free money.
-    const now = input.now ?? new Date();
-    const beyondHorizon = (goalId: string): boolean => {
-        const goal = goalById.get(goalId);
-        return !!goal && input.horizonYears !== undefined && !withinHorizon(goal.targetDate, now, input.horizonYears);
-    };
-    for (const byGoal of claims.values()) {
-        for (const goalId of [...byGoal.keys()]) if (beyondHorizon(goalId)) byGoal.delete(goalId);
+    // The far goals' claims are dropped only now, so a `whole` allocation does
+    // not take them for free money.
+    const reserved = new Map<string, number>();
+    for (const [holdingKey, byGoal] of claims) {
+        for (const [goalId, units] of [...byGoal]) {
+            if (!beyondHorizon(goalId)) continue;
+            reserved.set(holdingKey, (reserved.get(holdingKey) ?? 0) + units);
+            byGoal.delete(goalId);
+            asked.get(holdingKey)?.delete(goalId);
+        }
     }
 
-    // Desired = what the allocations say (computed above). Actual = the same,
+    // Desired = what each goal should hold (wantedUnits). Actual = the same,
     // except at a migrated broker, where the frozen shares rule: the goal
     // accounts already hold them in YNAB, whatever the allocations say now.
     const migratedSet = new Set(input.migratedBrokerIds ?? []);
-    const desiredClaims = claims;
-    const actualClaims = new Map<string, Map<string, number>>();
+    const actualUnits: UnitsByGoal = new Map();
     // Units and cost the frozen shares give each goal, per holding.
     const frozen = currentGoalQuotes(input.goalQuotes ?? []);
-    const frozenPiece = new Map<string, { quantity: number; cost: number }>(); // `${holdingKey}#${goalId}`
+    const held = new Map<string, Map<string, { quantity: number; cost: number; asked: number }>>();
     // Every goal, archived ones included, for the names of frozen-share holders.
     const anyGoalById = new Map(goals.map(g => [g.id, g]));
     const goalLabel = (goalId: string) => anyGoalById.get(goalId)?.name ?? 'Removed capex';
@@ -486,11 +657,7 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
     // archived or deleted in the tool: it stays a holder until reassigned.
     const holderGoalIds = new Set<string>();
     for (const h of holdings) {
-        if (!migratedSet.has(h.brokerId)) {
-            const d = desiredClaims.get(h.key);
-            if (d) actualClaims.set(h.key, d);
-            continue;
-        }
+        if (!migratedSet.has(h.brokerId)) continue;
         const byGoal = frozen.get(h.key);
         if (!byGoal) continue;
         let units = 0;
@@ -500,15 +667,27 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
             warn('quote-exceeds-holding',
                 `${h.label} in ${portfolioName(h.portfolioId)} at ${brokerName(h.brokerId)}: capex items hold ${units.toFixed(4)} units but only ${h.quantity.toFixed(4)} are left (sold?) — every capex share is scaled down.`);
         }
-        const out = new Map<string, number>();
+        const out = new Map<string, { quantity: number; cost: number; asked: number }>();
         byGoal.forEach((v, goalId) => {
             if (!(v.quantity > 0)) return;
-            const quantity = v.quantity * ratio;
-            out.set(goalId, quantity * h.price);
-            frozenPiece.set(`${h.key}#${goalId}`, { quantity, cost: v.cost * ratio });
+            out.set(goalId, { quantity: v.quantity * ratio, cost: v.cost * ratio, asked: v.asked });
             holderGoalIds.add(goalId);
         });
-        if (out.size > 0) actualClaims.set(h.key, out);
+        if (out.size > 0) held.set(h.key, out);
+    }
+    const isIncluded = (h: TrackingHolding) => isBrokerIncluded(brokerById.get(h.brokerId), config).included;
+    const desiredUnits = wantedUnits({
+        holdings, claims, asked, wholeOf, reserved, held, isIncluded,
+        isMigrated: h => migratedSet.has(h.brokerId) && isIncluded(h),
+    });
+    for (const h of holdings) {
+        actualUnits.set(h.key, migratedSet.has(h.brokerId)
+            ? new Map([...(held.get(h.key) ?? [])].map(([goalId, v]) => [goalId, v.quantity]))
+            : desiredUnits.get(h.key)!);
+        // What a whole-portfolio goal is asked: all it takes, at today's value.
+        const goalId = wholeOf.get(h.key);
+        const units = goalId ? desiredUnits.get(h.key)!.get(goalId) : undefined;
+        if (goalId && units) addTo(asked, h.key, goalId, units * unitPrice(h));
     }
     for (const goalId of holderGoalIds) {
         if (goalById.has(goalId)) continue;
@@ -594,25 +773,21 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
     tree.standalones.forEach(p => rootOf.set(p.id, { root: p, members: [p] }));
 
     const destinations = new Map<string, TrackingDestination>();
-    const destination = (key: string, init: () => Omit<TrackingDestination, 'value' | 'desiredValue' | 'migratedValue' | 'migratedCost' | 'migratedLatentTax' | 'cost' | 'latentTax' | 'net' | 'pieces'>) => {
+    const destination = (key: string, init: () => Omit<TrackingDestination, 'value' | 'desiredValue' | 'desiredUnits' | 'asked' | 'frozenAsked' | 'migratedValue' | 'migratedCost' | 'migratedLatentTax' | 'cost' | 'latentTax' | 'net' | 'pieces'>) => {
         let d = destinations.get(key);
         if (!d) {
-            d = { ...init(), value: 0, desiredValue: 0, migratedValue: 0, migratedCost: 0, migratedLatentTax: 0, cost: 0, latentTax: 0, net: 0, pieces: [] };
+            d = { ...init(), value: 0, desiredValue: 0, desiredUnits: {}, asked: {}, frozenAsked: {}, migratedValue: 0, migratedCost: 0, migratedLatentTax: 0, cost: 0, latentTax: 0, net: 0, pieces: [] };
             destinations.set(key, d);
         }
         return d;
     };
-    // `units` overrides the proportional split with a frozen share's own
-    // quantity and cost basis.
-    const addPiece = (d: TrackingDestination, h: TrackingHolding, value: number, units?: { quantity: number; cost: number }) => {
+    // `heldCost` = a frozen share's own cost basis; otherwise its part of the holding's.
+    const addPiece = (d: TrackingDestination, h: TrackingHolding, quantity: number, heldCost?: number) => {
+        const value = quantity * unitPrice(h);
         if (!(value > 1e-9)) return;
-        const share = value / h.value;
-        const cost = units ? units.cost : h.cost * share;
+        const cost = heldCost ?? h.cost * (quantity / h.quantity);
         const latentTax = Math.max(0, value - cost) * h.taxRate;
-        d.pieces.push({
-            holdingKey: h.key, brokerId: h.brokerId, ticker: h.ticker, label: h.label,
-            quantity: units ? units.quantity : h.quantity * share, value, cost, latentTax,
-        });
+        d.pieces.push({ holdingKey: h.key, brokerId: h.brokerId, ticker: h.ticker, label: h.label, quantity, value, cost, latentTax });
         d.value += value;
         d.cost += cost;
         d.latentTax += latentTax;
@@ -663,24 +838,35 @@ export function buildTrackingPlan(input: TrackingPlanInput): TrackingPlan {
 
     const excludedClaims = new Map<string, number>(); // goalId -> €
     for (const h of holdings) {
-        const byGoal = actualClaims.get(h.key);
-        const wanted = desiredClaims.get(h.key);
-        if (!includedBroker.get(h.brokerId)) {
-            wanted?.forEach((v, goalId) => excludedClaims.set(goalId, (excludedClaims.get(goalId) ?? 0) + v));
+        const wanted = desiredUnits.get(h.key)!;
+        if (!isIncluded(h)) {
+            wanted.forEach((units, goalId) => excludedClaims.set(goalId, (excludedClaims.get(goalId) ?? 0) + units * unitPrice(h)));
             continue;
         }
-        let claimed = 0;
-        byGoal?.forEach((v, goalId) => {
-            addPiece(goalDestination(goalId), h, v, frozenPiece.get(`${h.key}#${goalId}`));
-            claimed += v;
+        let taken = 0;
+        actualUnits.get(h.key)!.forEach((units, goalId) => {
+            const d = goalDestination(goalId);
+            const frozenShare = held.get(h.key)?.get(goalId);
+            addPiece(d, h, units, frozenShare?.cost);
+            if (frozenShare) d.frozenAsked[h.key] = frozenShare.asked;
+            taken += units;
         });
-        const rest = h.value - claimed;
-        if (rest > EPS) addPiece(portfolioDestination(h.portfolioId), h, rest);
-        // What the allocations ask for, next to what is actually there.
-        let desiredClaimed = 0;
-        wanted?.forEach((v, goalId) => { goalDestination(goalId).desiredValue += v; desiredClaimed += v; });
-        const desiredRest = h.value - desiredClaimed;
-        if (desiredRest > EPS) portfolioDestination(h.portfolioId).desiredValue += desiredRest;
+        const rest = h.quantity - taken;
+        if (rest * unitPrice(h) > EPS) addPiece(portfolioDestination(h.portfolioId), h, rest);
+        // What each account should hold, next to what is actually there.
+        const want = (d: TrackingDestination, units: number) => {
+            d.desiredUnits[h.key] = units;
+            d.desiredValue += units * unitPrice(h);
+        };
+        let wantedTotal = 0;
+        wanted.forEach((units, goalId) => { want(goalDestination(goalId), units); wantedTotal += units; });
+        if ((h.quantity - wantedTotal) * unitPrice(h) > EPS) want(portfolioDestination(h.portfolioId), h.quantity - wantedTotal);
+        asked.get(h.key)?.forEach((v, goalId) => { goalDestination(goalId).asked[h.key] = v; });
+    }
+    const wholeGoals = new Set(wholeOf.values());
+    for (const d of destinations.values()) {
+        const target = Object.values(d.asked).reduce((s, v) => s + v, 0);
+        if (d.goalId && target > EPS && !wholeGoals.has(d.goalId)) d.netTarget = cents(target);
     }
     excludedClaims.forEach((v, goalId) => {
         if (v > EPS) warn('excluded-broker-claim',

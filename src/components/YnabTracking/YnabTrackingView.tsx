@@ -361,7 +361,7 @@ const YnabTrackingView: React.FC<{ onNavigateToYnab?: () => void; onNavigateToSe
                     )}
                 </div>
                 <p className="ytv-hint">
-                    Expected balance of each account: the share of the holdings of each capex due within {horizonYears} year{horizonYears === 1 ? '' : 's'} (the others stay in their portfolio), what is left of each portfolio, the pension fund and the cash that stays at a type-B broker.
+                    Expected balance of each account: the whole units that leave each capex its amount after tax, for those due within {horizonYears} year{horizonYears === 1 ? '' : 's'} (the others stay in their portfolio), what is left of each portfolio, the pension fund and the cash that stays at a type-B broker.
                     Latent tax is the capital-gains tax on today's gain — it would be the uncleared part of the account.
                 </p>
                 {groupedDestinations.length === 0 && <div className="ytv-muted">No holdings to split yet.</div>}
@@ -391,9 +391,17 @@ const YnabTrackingView: React.FC<{ onNavigateToYnab?: () => void; onNavigateToSe
                                         <div className="ytv-cell ytv-num">
                                             <span className="ytv-mlabel">Expected</span>
                                             <span className="ytv-strong">{eur(d.value)}</span>
+                                            {d.netTarget !== undefined && d.pieces.length > 0 && (
+                                                <span
+                                                    className={`ytv-small ${d.net < d.netTarget - 1 ? 'ytv-warn-inline' : 'ytv-muted'}`}
+                                                    title="What is left after the capital-gains tax, next to what its allocations ask. Anything above stays with the capex."
+                                                >
+                                                    after tax {eur(d.net)} of {eur(d.netTarget)}
+                                                </span>
+                                            )}
                                             {Math.abs(d.desiredValue - d.value) >= 1 && (
-                                                <span className="ytv-small ytv-warn-inline" title="The capex allocations ask for a different amount than the shares this account holds at migrated brokers: a reassignment would move the difference.">
-                                                    allocations: {eur(d.desiredValue)} <span className="ytv-nowrap">({signed(d.desiredValue - d.value)})</span>
+                                                <span className="ytv-small ytv-warn-inline" title="What this account should hold: enough whole units to leave each capex its amount after tax, plus the returns it already made. A reassignment would move the difference.">
+                                                    should hold: {eur(d.desiredValue)} <span className="ytv-nowrap">({signed(d.desiredValue - d.value)})</span>
                                                 </span>
                                             )}
                                             {Math.abs(d.desiredValue - d.value) >= 1 && guard.ok && accounts && (

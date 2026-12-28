@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import { buildTrackingPlan, type TrackingAccountRef, type TrackingPlan } from '../../utils/ynabTrackingPlan';
 import { isToolGoal } from '../../utils/toolGoals';
-import { currentTaxLines } from '../../utils/ynabWriteBack';
+import { currentTaxLines, withAskedFromLog } from '../../utils/ynabWriteBack';
 
 export type TrackingAccount = TrackingAccountRef & { transferPayeeId?: string };
 
@@ -71,6 +71,8 @@ export function useTrackingPlan(autoLoad = true) {
         return { goals: ynabGoals.filter(g => !own.has(g.id)), allocations: ynabGoalAllocations.filter(a => !own.has(a.ynabGoalId)) };
     }, [ynabGoals, ynabGoalAllocations]);
 
+    const goalQuotes = useMemo(() => withAskedFromLog(ynabGoalQuotes, ynabWriteLog, ynabTrackingConfig), [ynabGoalQuotes, ynabWriteLog, ynabTrackingConfig]);
+
     const plan: TrackingPlan = useMemo(() => buildTrackingPlan({
         portfolios,
         transactions,
@@ -85,11 +87,11 @@ export function useTrackingPlan(autoLoad = true) {
         accounts: accounts ?? undefined,
         budgetId: ynabConfig?.budgetId,
         migratedBrokerIds: ynabMigratedBrokerIds,
-        goalQuotes: ynabGoalQuotes,
+        goalQuotes,
         taxLineAmounts,
         horizonYears,
     }), [portfolios, transactions, brokers, effectiveAssetSettings, marketData, goals, allocations,
-        virtualBonds, liquidityMappings, ynabTrackingConfig, accounts, ynabConfig?.budgetId, ynabMigratedBrokerIds, ynabGoalQuotes, taxLineAmounts, horizonYears]);
+        virtualBonds, liquidityMappings, ynabTrackingConfig, accounts, ynabConfig?.budgetId, ynabMigratedBrokerIds, goalQuotes, taxLineAmounts, horizonYears]);
 
     return { plan, accounts, loadAccounts, loading, error, loadedAt, liquidityMappings };
 }

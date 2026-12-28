@@ -472,6 +472,10 @@ export interface YnabGoalQuote {
   ticker: string;
   quantity: number;              // signed: + units in, − units out
   cost: number;                  // € cost basis of that quantity, signed alike
+  // € the capex allocations asked for with it, signed alike: tells a cut of the
+  // allocations (units go back) from a return (they stay). Absent on movements
+  // older than this field.
+  asked?: number;
   frozenAt: string;
 }
 

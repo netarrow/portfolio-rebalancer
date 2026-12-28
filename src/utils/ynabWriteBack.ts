@@ -29,6 +29,7 @@
 import type { YnabGoalQuote, YnabTrackingConfig, YnabWriteLogEntry, YnabWriteLogTransaction } from '../types';
 import type { YnabAccountSummary, YnabApiResult, YnabFlagColor, YnabNewTransaction, YnabSavedTransaction } from '../services/ynabApi';
 import type { TrackingAccountRef, TrackingDestination, TrackingPlan } from './ynabTrackingPlan';
+import { roundLots } from './tradableLots';
 import { checkYnabGuardBudget, checkYnabWriteTarget } from './ynabWriteGuard';
 
 export const PRB_MEMO_PREFIX = '[PRB]';
@@ -112,6 +113,10 @@ export interface MigrationPreviewInput {
     /** The write log: the P/L and tax lines already in YNAB. */
     log?: YnabWriteLogEntry[];
 }
+
+/** € asked (TrackingDestination.asked / frozenAsked) at the brokers picked. */
+const askedAt = (asked: Record<string, number>, atBroker: (brokerId: string) => boolean): number =>
+    Object.entries(asked).reduce((s, [key, v]) => s + (atBroker(key.split('|')[1]) ? v : 0), 0);
 
 const holdsShares = (kind: string | undefined) => kind === 'goal' || kind === 'portfolio' || kind === 'pension';
 const clip = (memo: string) => memo.length > MEMO_MAX ? `${memo.slice(0, MEMO_MAX - 1)}…` : memo;
@@ -238,10 +243,12 @@ export function buildMigrationPreview(input: MigrationPreviewInput): MigrationPr
     // The goal shares this migration moves, frozen in units once it succeeds.
     for (const d of plan.destinations) {
         if (d.kind !== 'goal' || !d.goalId) continue;
-        for (const p of d.pieces) {
-            if (p.brokerId !== brokerId) continue;
+        const pieces = d.pieces.filter(p => p.brokerId === brokerId);
+        const value = pieces.reduce((s, p) => s + p.value, 0);
+        const asked = askedAt(d.asked, b => b === brokerId);
+        for (const p of pieces) {
             const [portfolioId] = p.holdingKey.split('|');
-            preview.quotes.push({ goalId: d.goalId, portfolioId, brokerId, ticker: p.ticker, quantity: p.quantity, cost: p.cost });
+            preview.quotes.push({ goalId: d.goalId, portfolioId, brokerId, ticker: p.ticker, quantity: p.quantity, cost: p.cost, asked: asked * p.value / value });
         }
     }
     return preview;
@@ -578,6 +585,27 @@ export function normalizeYnabWriteLog(raw: unknown): YnabWriteLogEntry[] {
         && Array.isArray(e.transactions) && Array.isArray(e.createdAccounts));
 }
 
+/**
+ * Movements frozen before `asked` was recorded, with what was asked for: a
+ * migration moved exactly the market value the allocations asked, and the log
+ * still has it (the transfer into the account, at cost, plus its P/L).
+ */
+export function withAskedFromLog(ledger: YnabGoalQuote[], log: YnabWriteLogEntry[], config: YnabTrackingConfig): YnabGoalQuote[] {
+    if (ledger.every(q => q.asked !== undefined)) return ledger;
+    const migrations = new Map(log.filter(e => e.kind === 'migration').map(e => [e.id, e]));
+    return ledger.map(q => {
+        const entry = migrations.get(q.entryId);
+        if (q.asked !== undefined || !entry || !(q.quantity > 0)) return q;
+        const key = `goal:${q.goalId}`;
+        const transfers = entry.transactions.filter(t => t.role === 'transfer' && t.destinationKey === key);
+        const accountId = transfers[0]?.transferAccountId ?? config.destinationAccounts[key];
+        const value = transfers.reduce((s, t) => s - t.amount, 0)
+            + entry.transactions.filter(t => t.role === 'pl' && t.accountId === accountId).reduce((s, t) => s + t.amount - (t.previousAmount ?? 0), 0);
+        const cost = ledger.filter(x => x.entryId === q.entryId && x.goalId === q.goalId).reduce((s, x) => s + x.cost, 0);
+        return transfers.length > 0 && value > 0 && cost > 0 ? { ...q, asked: value * q.cost / cost } : q;
+    });
+}
+
 export function normalizeYnabGoalQuotes(raw: unknown): YnabGoalQuote[] {
     if (!Array.isArray(raw)) return [];
     return raw.filter((q): q is YnabGoalQuote =>
@@ -635,8 +663,10 @@ export interface ReassignmentPreview {
     date: string;
     from: { destinationKey: string; accountName: string; accountId?: string; balanceSeen?: number };
     to: { destinationKey: string; accountName: string; accountId?: string };
-    /** € moved, at today's prices. */
+    /** € moved, at today's prices: whole tradable units, so not always what was asked. */
     amount: number;
+    /** € asked for. */
+    requested: number;
     /** Their cost basis (PMC): what the YNAB transfer carries. */
     cost: number;
     /** The slices of holdings that move, in units. */
@@ -670,6 +700,52 @@ export interface ReassignmentInput {
     log?: YnabWriteLogEntry[];
 }
 
+/**
+ * The units a reassignment moves for `amount` €: exactly the suggested ones when
+ * it is a suggestion. Otherwise first what the source has too
+ * much of and the target lacks, then what the source has too much of, then a
+ * bit of everything. Only units that can be bought or sold: rounded up when a
+ * goal receives them, down when they go back to a portfolio, so a goal is never
+ * left below what it needs.
+ */
+function unitsToMove(
+    plan: TrackingPlan, from: TrackingDestination, to: TrackingDestination,
+    available: TrackingDestination['pieces'], amount: number, availableValue: number,
+): Map<string, number> {
+    const suggested = movesByHolding(plan).find(m => m.fromKey === from.key && m.toKey === to.key);
+    if (suggested && Math.abs(suggested.amount - amount) < 0.011) return suggested.units;
+    if (amount >= availableValue - 0.011) return new Map(available.map(p => [p.holdingKey, p.quantity]));
+    const lotOf = new Map(plan.holdings.map(h => [h.key, h.lot]));
+    const unitsIn = (d: TrackingDestination, key: string) => d.pieces.find(p => p.holdingKey === key)?.quantity ?? 0;
+    const surplus = (p: { holdingKey: string; quantity: number }) => Math.max(0, p.quantity - (from.desiredUnits[p.holdingKey] ?? 0));
+    const lacking = (key: string) => Math.max(0, (to.desiredUnits[key] ?? 0) - unitsIn(to, key));
+    const picked = new Map(available.map(p => [p.holdingKey, 0]));
+    let left = amount;
+    for (const cap of [
+        (p: typeof available[number]) => Math.min(surplus(p), lacking(p.holdingKey)),
+        surplus,
+        (p: typeof available[number]) => p.quantity,
+    ]) {
+        const room = available.map(p => ({ p, units: Math.max(0, cap(p) - picked.get(p.holdingKey)!) }));
+        const value = room.reduce((s, r) => s + r.units * r.p.value / r.p.quantity, 0);
+        if (!(value > 1e-6) || !(left > 0.005)) continue;
+        const share = Math.min(1, left / value);
+        room.forEach(r => picked.set(r.p.holdingKey, picked.get(r.p.holdingKey)! + r.units * share));
+        left -= value * share;
+    }
+    const toGoal = to.kind === 'goal';
+    return roundLots(available.filter(p => picked.get(p.holdingKey)! > 1e-9).map(p => {
+        const lot = lotOf.get(p.holdingKey) ?? 0;
+        // The goal must end up with whole units, even if it holds a fraction today.
+        const goalUnits = toGoal ? -unitsIn(to, p.holdingKey) : p.quantity;
+        const offset = lot > 0 ? ((goalUnits % lot) + lot) % lot : 0;
+        return {
+            key: p.holdingKey, units: picked.get(p.holdingKey)!, max: p.quantity, lot, unitValue: p.value / p.quantity,
+            offset: offset > lot - 1e-6 || offset < 1e-6 ? 0 : offset,
+        };
+    }), amount, toGoal ? 'up' : 'down');
+}
+
 export function buildReassignmentPreview(input: ReassignmentInput): ReassignmentPreview {
     const { plan, fromKey, toKey, accounts, config, budgetId, entryId, date } = input;
     const blockers: string[] = [];
@@ -681,7 +757,7 @@ export function buildReassignmentPreview(input: ReassignmentInput): Reassignment
         entryId, budgetId, date,
         from: { destinationKey: fromKey, accountName: from?.accountName ?? fromKey },
         to: { destinationKey: toKey, accountName: to?.accountName ?? toKey },
-        amount: 0, cost: 0, pieces: [], lines: [], unaligned: [], memo: '', importId: prbImportId(entryId, 1),
+        amount: 0, requested: 0, cost: 0, pieces: [], lines: [], unaligned: [], memo: '', importId: prbImportId(entryId, 1),
         createAccounts: [], quotes: [], blockers,
     };
 
@@ -707,12 +783,18 @@ export function buildReassignmentPreview(input: ReassignmentInput): Reassignment
     const amount = cents(input.amount);
     if (!(amount > 0)) blockers.push('Enter an amount to move.');
     else if (amount > availableValue + 0.005) blockers.push(`${from.accountName} holds ${cents(availableValue)} € at migrated brokers: move at most that.`);
-    const share = availableValue > 0 ? Math.min(1, amount / availableValue) : 0;
-    preview.amount = amount;
-    preview.pieces = available.map(p => ({
-        holdingKey: p.holdingKey, brokerId: p.brokerId, ticker: p.ticker, label: p.label,
-        quantity: p.quantity * share, value: p.value * share, cost: p.cost * share, latentTax: p.latentTax * share,
-    })).filter(p => p.quantity > 1e-9);
+    preview.requested = amount;
+    const units = amount > 0 ? unitsToMove(plan, from, to, available, Math.min(amount, availableValue), availableValue) : new Map<string, number>();
+    preview.pieces = available.flatMap(p => {
+        const quantity = units.get(p.holdingKey) ?? 0;
+        const share = quantity / p.quantity;
+        return quantity > 1e-9 ? [{
+            holdingKey: p.holdingKey, brokerId: p.brokerId, ticker: p.ticker, label: p.label,
+            quantity, value: p.value * share, cost: p.cost * share, latentTax: p.latentTax * share,
+        }] : [];
+    });
+    preview.amount = cents(preview.pieces.reduce((s, p) => s + p.value, 0));
+    if (amount > 0 && preview.pieces.length === 0) blockers.push(`${amount} € is less than one unit that can be bought or sold: move more.`);
 
     // Units can only go back to the portfolio that holds them.
     if (toKind === 'portfolio') {
@@ -726,11 +808,17 @@ export function buildReassignmentPreview(input: ReassignmentInput): Reassignment
         }
     }
 
-    // Ledger movements.
+    // Ledger movements. The € asked leave with the units, pro rata; they come in
+    // only as far as the allocations ask more than the goal was given so far.
+    const atMigrated = (brokerId: string) => migrated.has(brokerId);
+    const movedNet = preview.pieces.reduce((s, p) => s + p.value - p.latentTax, 0);
+    const askedIn = Math.min(movedNet, Math.max(0, askedAt(to.asked, atMigrated) - askedAt(to.frozenAsked, atMigrated)));
     for (const p of preview.pieces) {
+        const heldUnits = available.find(x => x.holdingKey === p.holdingKey)!.quantity;
+        const askedOut = (from.frozenAsked[p.holdingKey] ?? 0) * p.quantity / heldUnits;
         const [portfolioId, brokerId, ticker] = p.holdingKey.split('|');
-        if (fromKind === 'goal' && from.goalId) preview.quotes.push({ goalId: from.goalId, portfolioId, brokerId, ticker, quantity: -p.quantity, cost: -p.cost });
-        if (toKind === 'goal' && to.goalId) preview.quotes.push({ goalId: to.goalId, portfolioId, brokerId, ticker, quantity: p.quantity, cost: p.cost });
+        if (fromKind === 'goal' && from.goalId) preview.quotes.push({ goalId: from.goalId, portfolioId, brokerId, ticker, quantity: -p.quantity, cost: -p.cost, asked: -askedOut });
+        if (toKind === 'goal' && to.goalId) preview.quotes.push({ goalId: to.goalId, portfolioId, brokerId, ticker, quantity: p.quantity, cost: p.cost, asked: movedNet > 0 ? askedIn * (p.value - p.latentTax) / movedNet : 0 });
     }
 
     // Accounts: the source exists (it was filled by the migration); the target
@@ -840,43 +928,50 @@ export interface ReassignmentSuggestion {
 }
 
 /**
- * The moves that would bring the accounts by purpose back to what the goal
- * allocations ask, once brokers are migrated: accounts holding more than
- * asked give to accounts holding less, largest gaps first. Pairs the engine
- * would refuse (portfolio → portfolio, a holding going back to a portfolio
- * that does not hold it) are left out by checking each one.
+ * The moves that would bring the accounts by purpose to what they should hold,
+ * once brokers are migrated: accounts holding more than that give to accounts
+ * holding less, largest moves first. A goal worth more than its amount only
+ * because it grew has nothing to give: its returns are its own. `check` leaves
+ * out the ones the caller cannot run.
  */
 export function suggestReassignments(
     plan: TrackingPlan,
     check?: (s: ReassignmentSuggestion) => boolean,
 ): ReassignmentSuggestion[] {
-    const holdsShares = (k: string) => k === 'goal' || k === 'portfolio' || k === 'pension';
+    return movesByHolding(plan)
+        .map(({ fromKey, toKey, amount }) => ({ fromKey, toKey, amount }))
+        .filter(s => !check || check(s));
+}
+
+/**
+ * The same moves with their units. Paired holding by holding, where what some
+ * accounts have too much of is exactly what others lack: units never go to an
+ * account that needs something else, and one round of moves settles them all.
+ */
+function movesByHolding(plan: TrackingPlan): (ReassignmentSuggestion & { units: Map<string, number> })[] {
     const migrated = new Set(plan.brokers.filter(b => b.migrated).map(b => b.brokerId));
-    const movable = (key: string) => plan.destinations.find(d => d.key === key)?.pieces
-        .filter(p => migrated.has(p.brokerId)).reduce((s, p) => s + p.value, 0) ?? 0;
-    const surplus = plan.destinations
-        .filter(d => holdsShares(d.kind) && d.value - d.desiredValue >= 1)
-        .map(d => ({ key: d.key, kind: d.kind, left: Math.min(d.value - d.desiredValue, movable(d.key)) }))
-        .filter(x => x.left >= 1)
-        .sort((a, b) => b.left - a.left);
-    const deficit = plan.destinations
-        .filter(d => holdsShares(d.kind) && d.desiredValue - d.value >= 1)
-        .map(d => ({ key: d.key, kind: d.kind, left: d.desiredValue - d.value }))
-        .sort((a, b) => b.left - a.left);
-    const out: ReassignmentSuggestion[] = [];
-    for (const s of surplus) {
-        for (const d of deficit) {
-            if (s.left < 1) break;
-            if (d.left < 1) continue;
-            if (s.kind !== 'goal' && d.kind !== 'goal') continue; // portfolio → portfolio
-            const suggestion = { fromKey: s.key, toKey: d.key, amount: cents(Math.min(s.left, d.left)) };
-            if (check && !check(suggestion)) continue;
-            out.push(suggestion);
-            s.left -= suggestion.amount;
-            d.left -= suggestion.amount;
+    const accounts = plan.destinations.filter(d => holdsShares(d.kind));
+    const moves = new Map<string, ReassignmentSuggestion & { units: Map<string, number> }>();
+    for (const h of plan.holdings) {
+        if (!migrated.has(h.brokerId)) continue;
+        const gaps = accounts.map(d => ({
+            d, units: (d.pieces.find(p => p.holdingKey === h.key)?.quantity ?? 0) - (d.desiredUnits[h.key] ?? 0),
+        }));
+        const surplus = gaps.filter(g => g.units > 1e-6).sort((a, b) => b.units - a.units);
+        const lacking = gaps.filter(g => g.units < -1e-6).map(g => ({ d: g.d, units: -g.units })).sort((a, b) => b.units - a.units);
+        for (const s of surplus) for (const l of lacking) {
+            const units = Math.min(s.units, l.units);
+            if (!(units > 1e-6)) continue;
+            s.units -= units;
+            l.units -= units;
+            const key = `${s.d.key}>${l.d.key}`;
+            const move = moves.get(key) ?? { fromKey: s.d.key, toKey: l.d.key, amount: 0, units: new Map<string, number>() };
+            move.units.set(h.key, units);
+            move.amount += units * h.value / h.quantity;
+            moves.set(key, move);
         }
     }
-    return out;
+    return [...moves.values()].map(m => ({ ...m, amount: cents(m.amount) })).filter(m => m.amount >= 1).sort((a, b) => b.amount - a.amount);
 }
 
 // ── Revaluation ─────────────────────────────────────────────────────

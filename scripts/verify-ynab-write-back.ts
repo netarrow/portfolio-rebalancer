@@ -7,7 +7,7 @@ import type { Broker, Portfolio, Transaction, YnabGoal, YnabGoalAllocation, Ynab
 import type { YnabAccountSummary, YnabNewTransaction } from '../src/services/ynabApi';
 import { buildTrackingPlan, type TrackingPlanInput } from '../src/utils/ynabTrackingPlan';
 import { mergeYnabGoalsFromCandidates } from '../src/utils/ynabGoalSync';
-import { buildMigrationPreview, buildOrphanRelease, buildReassignmentPreview, buildRevaluationPreview, currentTaxLines, goalHeldUnits, goalsHoldingShares, executeMigration, executeReassignment, executeRevaluation, migrationWritePlan, rollbackDependents, rollbackWriteEntry, suggestReassignments, type MigrationPreview, type YnabWriteApi } from '../src/utils/ynabWriteBack';
+import { buildMigrationPreview, buildOrphanRelease, buildReassignmentPreview, buildRevaluationPreview, currentTaxLines, goalHeldUnits, goalsHoldingShares, executeMigration, executeReassignment, executeRevaluation, migrationWritePlan, rollbackDependents, rollbackWriteEntry, suggestReassignments, withAskedFromLog, type MigrationPreview, type YnabWriteApi } from '../src/utils/ynabWriteBack';
 
 let failures = 0;
 const check = (label: string, actual: unknown, expected: unknown) => {
@@ -93,8 +93,9 @@ const goals: YnabGoal[] = [
     { id: 'g-bath', ynabBudgetId: 'budget', name: 'Bathroom', cashCoverage: 0, targetSource: 'parsed-name', lastSyncedAt: '2026-10-01' },
     { id: 'g-car', ynabBudgetId: 'budget', name: 'Car', cashCoverage: 0, targetSource: 'parsed-name', lastSyncedAt: '2026-10-01' },
 ];
+// 1,148 after tax = 10 WORLD at 120 (cost 100, 26% on the gain).
 const allocations: YnabGoalAllocation[] = [
-    { id: 'a1', ynabGoalId: 'g-bath', portfolioId: 'growth', ticker: 'WORLD', amount: 1200, createdAt: '2026-01-01', updatedAt: '2026-01-01' },
+    { id: 'a1', ynabGoalId: 'g-bath', portfolioId: 'growth', ticker: 'WORLD', amount: 1148, createdAt: '2026-01-01', updatedAt: '2026-01-01' },
     { id: 'a2', ynabGoalId: 'g-car', portfolioId: 'safe', amount: 2000, createdAt: '2026-01-01', updatedAt: '2026-01-01' },
 ];
 
@@ -276,13 +277,13 @@ const reassignments = async () => {
     const halved = buildTrackingPlan({
         portfolios, transactions, brokers, assetSettings: [], marketData, goals, virtualBonds: [], liquidityMappings: {}, config, accounts,
         budgetId: 'budget', migratedBrokerIds: ['fin'], goalQuotes: ledger,
-        allocations: allocations.map(a => a.id === 'a1' ? { ...a, amount: 600 } : a),
+        allocations: allocations.map(a => a.id === 'a1' ? { ...a, amount: 574 } : a),
     });
     check('a smaller allocation suggests giving the difference back', suggestReassignments(halved), [{ fromKey: 'goal:g-bath', toKey: 'portfolio:growth', amount: 600 }]);
     const moved = buildTrackingPlan({
         portfolios, transactions, brokers, assetSettings: [], marketData, goals, virtualBonds: [], liquidityMappings: {}, config, accounts,
         budgetId: 'budget', migratedBrokerIds: ['fin'], goalQuotes: ledger,
-        allocations: [...allocations.map(a => a.id === 'a1' ? { ...a, amount: 600 } : a), { id: 'a3', ynabGoalId: 'g-car', portfolioId: 'growth', ticker: 'WORLD', amount: 600, createdAt: '2026-01-01', updatedAt: '2026-01-01' }],
+        allocations: [...allocations.map(a => a.id === 'a1' ? { ...a, amount: 574 } : a), { id: 'a3', ynabGoalId: 'g-car', portfolioId: 'growth', ticker: 'WORLD', amount: 574, createdAt: '2026-01-01', updatedAt: '2026-01-01' }],
     });
     check('moving an allocation between goals suggests goal → goal', suggestReassignments(moved), [{ fromKey: 'goal:g-bath', toKey: 'goal:g-car', amount: 600 }]);
     const viaCheck = suggestReassignments(moved, () => false);
@@ -298,22 +299,24 @@ const reassignments = async () => {
     ]);
     check('YNAB balances (cleared = gross)', [y.cleared('acc-bath'), y.cleared(config.destinationAccounts['goal:g-car'])], [600, 2600]);
     check('plan follows the shares', [val('goal:g-bath'), val('goal:g-car'), units('goal:g-car')], [600, 2600, [['GOVB', 20], ['WORLD', 5]]]);
-    check('desired still from the allocations', plan.destinations.find(d => d.key === 'goal:g-bath')?.desiredValue, 1200);
+    check('it should still hold what the allocations need', plan.destinations.find(d => d.key === 'goal:g-bath')?.desiredValue, 1200);
 
     console.log('Reassignment: from a goal back to its portfolio');
-    const r2 = await reassign('goal:g-bath', 'portfolio:growth', 200, 'rea00002');
-    check('goal → its own portfolio', [r2.ok, val('goal:g-bath'), val('portfolio:growth')], [true, 400, 5000]);
+    const r2 = await reassign('goal:g-bath', 'portfolio:growth', 300, 'rea00002');
+    check('goal → its own portfolio, whole units rounded down', [r2.ok, r2.p.requested, r2.p.amount, val('goal:g-bath'), val('portfolio:growth')], [true, 300, 240, 360, 5040]);
+    const tiny = buildReassignmentPreview({ plan, fromKey: 'goal:g-bath', toKey: 'portfolio:growth', amount: 100, accounts, config, budgetId: 'budget', entryId: 'x', date: '2026-10-12', log });
+    check('less than one unit cannot go back', [tiny.pieces.length, tiny.blockers.some(b => b.includes('less than one unit'))], [0, true]);
     const wrong = buildReassignmentPreview({ plan, fromKey: 'goal:g-car', toKey: 'portfolio:growth', amount: 100, accounts, config, budgetId: 'budget', entryId: 'x', date: '2026-10-12' });
     check('a holding cannot go to a portfolio that does not hold it', wrong.blockers.some(b => b.includes('GOVB is not held by')), true);
 
     console.log('Reassignment: from portfolio X to goal Y');
     const r3 = await reassign('portfolio:safe', 'goal:g-bath', 1000, 'rea00003');
-    check('portfolio → goal', [r3.ok, val('portfolio:safe'), val('goal:g-bath')], [true, 2000, 1400]);
-    check('the goal now holds both', units('goal:g-bath'), [['GOVB', 10], ['WORLD', 3.333]]);
+    check('portfolio → goal', [r3.ok, val('portfolio:safe'), val('goal:g-bath')], [true, 2000, 1360]);
+    check('the goal now holds both', units('goal:g-bath'), [['GOVB', 10], ['WORLD', 3]]);
     check('ledger adds up per goal', [
         ledger.filter(q => q.goalId === 'g-bath' && q.ticker === 'WORLD').reduce((s, q) => s + q.quantity, 0),
         ledger.filter(q => q.goalId === 'g-bath' && q.ticker === 'GOVB').reduce((s, q) => s + q.quantity, 0),
-    ].map(v => Math.round(v * 1000) / 1000), [3.333, 10]);
+    ].map(v => Math.round(v * 1000) / 1000), [3, 10]);
     check('everything still balanced', plan.balanced, true);
     check('YNAB matches the plan', plan.destinations.map(d => [d.key, d.accountDifference]), [
         ['goal:g-bath', 0], ['goal:g-car', 0], ['portfolio:growth', 0], ['portfolio:safe', 0], ['cash:fin', 0],
@@ -428,6 +431,80 @@ const revaluations = async () => {
     check('nothing to write, still a valid migration', migrationWritePlan(staysOnly).allowNoWrites, true);
 };
 
+// After tax, returns and tradable units: what a capex keeps once frozen.
+const returnsStay = async () => {
+    const day = '2026-10-18';
+    const config: YnabTrackingConfig = {
+        ...baseConfig,
+        destinationAccounts: { ...baseConfig.destinationAccounts, 'goal:g-car': 'acc-car', 'portfolio:growth': 'acc-growth', 'portfolio:safe': 'acc-safe' },
+        guardAccountIds: ['acc-fin', 'acc-bath', 'acc-car', 'acc-growth', 'acc-safe'],
+    };
+    const frozen = (quantity: number, asked?: number, over: Partial<YnabGoalQuote> = {}): YnabGoalQuote =>
+        ({ entryId: 'm', goalId: 'g-bath', portfolioId: 'growth', brokerId: 'fin', ticker: 'WORLD', quantity, cost: quantity * 100, frozenAt: day, ...(asked !== undefined ? { asked } : {}), ...over });
+    const at = (price: number, amount: number, goalQuotes: YnabGoalQuote[], over: Partial<TrackingPlanInput> = {}) => buildTrackingPlan({
+        portfolios, transactions, brokers, assetSettings: [], marketData: { ...marketData, WORLD: { price, lastUpdated: day } }, goals,
+        allocations: amount > 0 ? [{ ...allocations[0], amount }] : [], virtualBonds: [], liquidityMappings: {}, config, budgetId: 'budget', migratedBrokerIds: ['fin'], goalQuotes, ...over,
+    });
+    const bath = (p: ReturnType<typeof at>) => p.destinations.find(d => d.key === 'goal:g-bath')!;
+    const moves = (p: ReturnType<typeof at>) => suggestReassignments(p).map(m => [m.fromKey, m.toKey, m.amount]);
+
+    console.log('After tax, in whole units');
+    const fresh = bath(at(120, 1200, [], { migratedBrokerIds: [] }));
+    check('11 units: 10 would leave 1,148 of 1,200', [fresh.pieces[0].quantity, fresh.net, fresh.netTarget], [11, 1262.8, 1200]);
+    const loss = bath(at(80, 800, [], { migratedBrokerIds: [] }));
+    check('no gain, no tax: 10 units are enough', [loss.pieces[0].quantity, loss.net], [10, 800]);
+    const all = bath(at(120, 5900, [], { migratedBrokerIds: [] }));
+    check('the whole holding when it falls short after tax', [all.pieces[0].quantity, all.net, all.netTarget], [50, 5740, 5900]);
+    const parts = transactions.map(t => t.id === 't1' ? { ...t, amount: 50.5 } : t);
+    check('a holding owned in fractions is split in fractions', bath(at(120, 1200, [], { migratedBrokerIds: [], transactions: parts })).net, 1200);
+    const mot = [{ ticker: 'WORLD', source: 'MOT', assetClass: 'Bond' }] as TrackingPlanInput['assetSettings'];
+    check('a bond in lots of 1,000 € nominal', bath(at(100, 1200, [], { migratedBrokerIds: [], assetSettings: mot })).pieces[0].quantity, 20);
+
+    console.log('Returns stay with the capex');
+    const ledger = [frozen(10, 1148)];
+    check('prices up: nothing goes back', [bath(at(180, 1148, ledger)).desiredValue, moves(at(180, 1148, ledger))], [1800, []]);
+    check('prices down: whole units come in', moves(at(110, 1148, ledger)), [['portfolio:growth', 'goal:g-bath', 110]]);
+    check('half the allocation: half the units, returns included', moves(at(180, 574, ledger)), [['goal:g-bath', 'portfolio:growth', 900]]);
+    check('a cut that is not a whole unit leaves the capex the larger part', moves(at(180, 1000, ledger)), [['goal:g-bath', 'portfolio:growth', 180]]);
+    check('a bigger allocation is covered by the returns first', moves(at(180, 1500, ledger)), []);
+    check('no allocation left: everything goes back', moves(at(180, 0, ledger)), [['goal:g-bath', 'portfolio:growth', 1800]]);
+    check('a fraction held from before is completed', moves(at(120, 1148, [frozen(10.4, 1148)])), [['portfolio:growth', 'goal:g-bath', 72]]);
+
+    console.log('The € asked follow the units');
+    const accounts = ['acc-fin', 'acc-bath', 'acc-car', 'acc-growth', 'acc-safe'].map(id => ({ id, name: id, onBudget: false, balance: 0, clearedBalance: 0, transferPayeeId: `p-${id}` }));
+    const step = (p: ReturnType<typeof at>, quotes: YnabGoalQuote[]) => {
+        const s = suggestReassignments(p)[0];
+        const r = buildReassignmentPreview({ plan: p, ...s, accounts, config, budgetId: 'budget', entryId: 'x', date: day });
+        return [...quotes, ...r.quotes.map(q => ({ ...q, entryId: 'x', frozenAt: day }))];
+    };
+    const cut = step(at(180, 574, ledger), ledger);
+    check('after giving half back: settled, and still settled as prices rise', [moves(at(180, 574, cut)), moves(at(240, 574, cut))], [[], []]);
+    const uneven = step(at(180, 1000, ledger), ledger);
+    check('after a cut rounded to whole units: settled', [bath(at(180, 1000, uneven)).pieces[0].quantity, moves(at(180, 1000, uneven))], [9, []]);
+    const topped = step(at(110, 1148, ledger), ledger);
+    check('after a top-up: settled, and it keeps it when prices recover', [moves(at(110, 1148, topped)), moves(at(150, 1148, topped)), bath(at(150, 1148, topped)).pieces[0].quantity], [[], [], 11]);
+    const completed = step(at(120, 1148, [frozen(10.4, 1148)]), [frozen(10.4, 1148)]);
+    check('a completed fraction ends on whole units', [bath(at(120, 1148, completed)).pieces[0].quantity, moves(at(120, 1148, completed))], [11, []]);
+
+    // Two holdings, allocated 1,148 + 1,000; the bond part is then dropped.
+    const two = [frozen(10, 1148), frozen(10, 1000, { portfolioId: 'safe', ticker: 'GOVB' })];
+    check('a dropped allocation gives back its own holding, not a bit of each', moves(at(180, 1148, two)), [['goal:g-bath', 'portfolio:safe', 1000]]);
+    check('and then it is settled', moves(at(180, 1148, step(at(180, 1148, two), two))), []);
+
+    console.log('Shares frozen before the € asked were recorded');
+    const log = [{
+        id: 'm', kind: 'migration', budgetId: 'budget', brokerId: 'fin', label: '', date: day, createdAt: day, updatedAt: day, status: 'applied', createdAccounts: [],
+        transactions: [
+            { id: '1', accountId: 'acc-fin', amount: -1000, importId: '', role: 'transfer', destinationKey: 'goal:g-bath', transferAccountId: 'acc-bath' },
+            { id: '2', accountId: 'acc-bath', amount: 200, importId: '', role: 'pl' },
+        ],
+    }] as YnabWriteLogEntry[];
+    const old = withAskedFromLog([frozen(10)], log, config);
+    check('read back from the log: cost + gain', old.map(q => q.asked), [1200]);
+    check('its returns stay, a cut gives back its share', [moves(at(180, 1200, old)), moves(at(180, 600, old))], [[], [['goal:g-bath', 'portfolio:growth', 900]]]);
+    check('without a log, the cost stands in', moves(at(180, 1200, [frozen(10)])), []);
+};
+
 const conversion = async () => {
     console.log('Account migrated before P/L lines existed');
     // Its transfer carried the market value (1,200) and it has no P/L line.
@@ -512,7 +589,7 @@ const lifecycle = async () => {
     check('a release rolls back without touching YNAB', [rb.ok, rb.entry.status, y.writes === writes], [true, 'rolled-back', true]);
 };
 
-run().then(reassignments).then(revaluations).then(conversion).then(lifecycle).then(() => {
+run().then(reassignments).then(revaluations).then(returnsStay).then(conversion).then(lifecycle).then(() => {
     if (failures > 0) { console.log(`\n${failures} check(s) failed`); process.exit(1); }
     console.log('\nAll checks passed');
 });
