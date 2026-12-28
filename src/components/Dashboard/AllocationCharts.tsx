@@ -671,12 +671,13 @@ const AllocationCharts: React.FC = () => {
 
     const liquidity = useMemo(() => brokers.reduce((sum, b) => sum + (b.currentLiquidity || 0), 0), [brokers]);
     // With only some portfolios in, a broker counts just the cash earmarked to
-    // them, and that split has no past: only today's figure is used.
+    // them, and that split has no past: today's figure is carried back.
     const cash = useMemo(
-        () => isPortfolioFiltered ? undefined : brokerCashOf(brokers, brokerCashHistory, ynabAccountMappings),
+        () => brokerCashOf(brokers, brokerCashHistory, ynabAccountMappings)
+            .map(c => isPortfolioFiltered ? { brokerId: c.brokerId, current: c.current } : c),
         [isPortfolioFiltered, brokers, brokerCashHistory, ynabAccountMappings]
     );
-    const hasCash = liquidity !== 0 || !!cash?.some(c => c.movements?.length);
+    const hasCash = cash.some(c => c.current !== 0 || !!c.movements?.length);
     const [historyWithCash, setHistoryWithCash] = useState(true);
 
     // Same window for the chart and for the risk metrics under it (annualized
@@ -688,12 +689,12 @@ const AllocationCharts: React.FC = () => {
         const series = getPortfolioValueSeries(transactions, priceHistory, { from });
         return {
             historySeries: historyWithCash && hasCash
-                ? getNetWorthSeries(transactions, priceHistory, { from, liquidity, cash })
+                ? getNetWorthSeries(transactions, priceHistory, { from, cash })
                 : series,
             historyTwr: computeTWR(series, flows),
             netWorthRiskMetrics: computeReturnStats(series, flows, { riskFreePct: riskFreeRate, riskFreeSeries: ecbRates }),
         };
-    }, [transactions, priceHistory, riskRange, riskFreeRate, ecbRates, flows, liquidity, cash, hasCash, historyWithCash]);
+    }, [transactions, priceHistory, riskRange, riskFreeRate, ecbRates, flows, cash, hasCash, historyWithCash]);
 
     // Held or once held, but valued at the last transaction price for lack of history.
     const missingHistoryCount = useMemo(() => new Set(
@@ -1163,7 +1164,7 @@ const AllocationCharts: React.FC = () => {
                                 <h3>Value history</h3>
                                 <div className="home-actotals-tools">
                                     {hasCash && (
-                                        <label className="home-actotals-toggle" title="Real past balance for the brokers linked to YNAB; today's cash carried back for the others">
+                                        <label className="home-actotals-toggle" title="Cash of the brokers linked to an on-budget YNAB account, with its real past balance; without YNAB, today's cash carried back">
                                             <input type="checkbox" checked={historyWithCash} onChange={e => setHistoryWithCash(e.target.checked)} />
                                             Include cash
                                         </label>

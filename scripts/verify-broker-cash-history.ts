@@ -2,6 +2,7 @@
 // Run with: npx tsx scripts/verify-broker-cash-history.ts
 import type { Transaction, PriceHistoryMap } from '../src/types';
 import { brokerCashOf, cashTimeline, type BrokerCash } from '../src/utils/brokerCashHistory';
+import { getExcludedBrokerIds } from '../src/utils/assetScope';
 import { computeTWR, getCashFlowsByDate, getNetWorthSeries, getPortfolioValueSeries, getReturnSeries } from '../src/utils/performanceCalculations';
 
 let failures = 0;
@@ -38,9 +39,35 @@ check('unrelated spending of another size is not taken for a trade',
 const other = [tx('AAA', 10, 90, day(50), 'Buy', 'b2'), tx('AAA', 10, 90, day(30), 'Sell', 'b2'), tx('BBB', 10, 90, day(10), 'Buy', 'b2')];
 check('mixed brokers', values([old, ...other], [{ brokerId: 'b1', current: 5000, movements: [opening, paidOld] }, { brokerId: 'b2', current: 50 }]), [20050, 20950]);
 check('no movements at all = the previous estimate',
-    getNetWorthSeries([old, ...other], prices, { cash: [{ brokerId: 'b1', current: 70 }] }), getNetWorthSeries([old, ...other], prices, { liquidity: 70 }));
+    getNetWorthSeries([old, ...other], prices, { cash: [{ brokerId: 'b1', current: 70 }, { brokerId: 'b2', current: 0 }] }), getNetWorthSeries([old, ...other], prices, { liquidity: 70 }));
 check('a history from another account is ignored',
-    brokerCashOf([{ id: 'b1', name: 'B', currentLiquidity: 5 }], { b1: { account: 'x:old', movements: [opening], fetchedAt: '' } }, { b1: { budgetId: 'x', accountId: 'new' } }), [{ brokerId: 'b1', current: 5 }]);
+    brokerCashOf([{ id: 'b1', name: 'B', currentLiquidity: 5 }], { b1: { account: 'x:old', onBudget: true, movements: [opening], fetchedAt: '' } }, { b1: { budgetId: 'x', accountId: 'new' } }), [{ brokerId: 'b1', current: 5 }]);
+
+// Which cash counts, and the scope chips.
+const people = [
+    { id: 'b1', name: 'Anna', ownerId: 'anna', currentLiquidity: 3200 },
+    { id: 'b2', name: 'Luca', ownerId: 'luca', currentLiquidity: 500 },
+    { id: 'b3', name: 'Tracking', ownerId: 'anna', currentLiquidity: 9000 },
+    { id: 'b4', name: 'Not linked', currentLiquidity: 70 },
+];
+const links = Object.fromEntries(['b1', 'b2', 'b3'].map(id => [id, { budgetId: 'x', accountId: id }]));
+const read = {
+    b1: { account: 'x:b1', onBudget: true, movements: [opening, paidOld, [day(18), -1800]] as Array<[string, number]>, fetchedAt: '' },
+    b2: { account: 'x:b2', onBudget: true, movements: [[day(95), 500]] as Array<[string, number]>, fetchedAt: '' },
+    b3: { account: 'x:b3', onBudget: false, movements: [], fetchedAt: '' },
+};
+const chips = (excludedPersonIds: string[]) => {
+    const out = getExcludedBrokerIds(people, { includeFamily: true, includeIlliquid: true, excludedPersonIds });
+    return brokerCashOf(people.filter(b => !out.has(b.id)), read, links).map(c => c.brokerId);
+};
+check('only on-budget linked accounts count', chips([]), ['b1', 'b2']);
+check('a person off: their cash is gone', chips(['luca']), ['b1']);
+check('the other person off', chips(['anna']), ['b2']);
+check('person off: line still flat on a buy', values([old, ...buys], brokerCashOf([people[0]], read, links)), [20000]);
+check('linked but not read yet: today\'s figure', brokerCashOf([people[1]], {}, links), [{ brokerId: 'b2', current: 500 }]);
+check('no link at all: every broker counts', brokerCashOf(people, {}, {}).length, 4);
+check('sales of a broker left out do not feed the estimate',
+    values([old, tx('AAA', 10, 90, day(60), 'Buy', 'b3'), tx('AAA', 10, 90, day(50), 'Sell', 'b3')], [{ brokerId: 'b1', current: 100 }]), [15100, 16000]);
 
 const base = getPortfolioValueSeries([old, ...buys], prices, { portfolioId: 'p' });
 check('value goes up on a buy', base[base.length - 1].value - base[0].value, 1800);

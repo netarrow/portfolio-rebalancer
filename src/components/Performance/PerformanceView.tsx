@@ -64,7 +64,8 @@ const PerformanceView: React.FC = () => {
     useEffect(() => {
         if (!ynabConfig?.apiKey) return;
         const today = new Date().toISOString().slice(0, 10);
-        const stale = brokers.some(b => ynabAccountMappings[b.id] && brokerCashHistory[b.id]?.fetchedAt.slice(0, 10) !== today);
+        // Every linked broker, also those the scope chips hide right now.
+        const stale = Object.keys(ynabAccountMappings).some(id => brokerCashHistory[id]?.fetchedAt.slice(0, 10) !== today);
         if (stale) void refreshBrokerCashHistory();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -136,13 +137,14 @@ const PerformanceView: React.FC = () => {
         return transactions;
     }, [scope, isAssetScope, transactions]);
 
-    // Broker cash only — single source of truth for liquidity, matching the
-    // Dashboard Net Worth card. Per-portfolio liquidity is rebalancing-only and
-    // is not overlaid on the net-worth series.
-    const scopeCash = useMemo(() => {
+    // Cash of the scope that the value chart counts (see brokerCashOf), and how
+    // much of the brokers' liquidity on the Net Worth card it leaves out.
+    const { scopeCash, uncountedCash } = useMemo(() => {
         const inScope = scope === 'networth' ? brokers
             : scope.startsWith('b:') ? brokers.filter(b => b.id === scope.slice(2)) : [];
-        return brokerCashOf(inScope, brokerCashHistory, ynabAccountMappings);
+        const scopeCash = brokerCashOf(inScope, brokerCashHistory, ynabAccountMappings);
+        const counted = scopeCash.reduce((s, c) => s + c.current, 0);
+        return { scopeCash, uncountedCash: inScope.reduce((s, b) => s + (b.currentLiquidity || 0), 0) - counted };
     }, [scope, brokers, brokerCashHistory, ynabAccountMappings]);
     const hasCash = scopeCash.some(c => c.current !== 0 || !!c.movements?.length);
     const estimatedCash = scopeCash.filter(c => c.current !== 0 && !c.movements?.length).length;
@@ -524,8 +526,9 @@ const PerformanceView: React.FC = () => {
                             checked={includeLiquidity}
                             onChange={e => setIncludeLiquidity(e.target.checked)}
                         />
-                        <span title="Brokers linked to YNAB use their real balance of each day. For the others only today's cash is known: it is carried back, together with uninvested sale proceeds, so a buy paid with older cash still shows as a rise">
+                        <span title="Cash of the brokers linked to an on-budget YNAB account, with its real balance of each day. Tracking accounts and brokers not linked are left out. Estimated = not read from YNAB: today's cash carried back">
                             Include liquidity{estimatedCash > 0 ? ` (${estimatedCash} broker${estimatedCash > 1 ? 's' : ''} estimated)` : ''}
+                            {Math.abs(uncountedCash) >= 1 ? ` · ${fmtEur(uncountedCash)} not on budget left out` : ''}
                         </span>
                     </label>
                 )}

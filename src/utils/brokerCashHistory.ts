@@ -101,12 +101,25 @@ export function cashTimeline(cash: BrokerCash, transactions: Transaction[], toda
     return timeline;
 }
 
-/** The brokers' cash as the net-worth series wants it. A history read from an account no longer linked is ignored. */
+/**
+ * The brokers' cash as the value charts count it: once brokers are linked to
+ * YNAB, only the cash of on-budget accounts. A tracking account may hold the
+ * securities too, and a broker linked to nothing has no past to show.
+ * Without any link the app's own figures are all there is, so they all count;
+ * so does a linked broker's until its account has been read.
+ *
+ * `brokers` are the ones in scope: the family/person/illiquid chips drop a
+ * broker's cash together with its trades.
+ */
 export function brokerCashOf(brokers: Broker[], history: BrokerCashHistory, mappings: YnabAccountMappings): BrokerCash[] {
-    return brokers.map(b => {
-        const stored = history[b.id];
+    const usesYnab = Object.keys(mappings).length > 0;
+    return brokers.flatMap((b): BrokerCash[] => {
         const mapping = mappings[b.id];
-        const valid = stored && mapping && stored.account === mappingKey(mapping);
-        return { brokerId: b.id, current: b.currentLiquidity || 0, ...(valid ? { movements: stored.movements } : {}) };
+        if (usesYnab && !mapping) return [];
+        const cash = { brokerId: b.id, current: b.currentLiquidity || 0 };
+        const stored = history[b.id];
+        // Read from an account the broker is no longer linked to: not its history.
+        if (!stored || !mapping || stored.account !== mappingKey(mapping)) return [cash];
+        return stored.onBudget ? [{ ...cash, movements: stored.movements }] : [];
     });
 }

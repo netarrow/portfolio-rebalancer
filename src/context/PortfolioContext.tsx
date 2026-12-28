@@ -3834,14 +3834,21 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const apiKey = ynabConfig?.apiKey;
         const mappings = Object.entries(normalizeYnabAccountMappings(ynabAccountMappings, ynabConfig?.budgetId));
         if (!apiKey || mappings.length === 0) return;
-        const results = await Promise.all(mappings.map(async ([brokerId, m]) =>
-            ({ brokerId, account: mappingKey(m), res: await ynabListAccountMovements(apiKey, m.budgetId, m.accountId) })));
+        const accounts = await ynabListAccountsByBudget(apiKey, mappings.map(([, m]) => m.budgetId));
         const fetchedAt = new Date().toISOString();
         const read: BrokerCashHistory = {};
-        for (const { brokerId, account, res } of results) {
-            if (res.success && res.data) read[brokerId] = { account, movements: res.data, fetchedAt };
+        await Promise.all(mappings.map(async ([brokerId, m]) => {
+            const found = accounts.get(m.budgetId)?.data?.find(a => a.id === m.accountId);
+            if (!found) return;
+            const account = mappingKey(m);
+            if (!found.onBudget) {
+                read[brokerId] = { account, onBudget: false, movements: [], fetchedAt };
+                return;
+            }
+            const res = await ynabListAccountMovements(apiKey, m.budgetId, m.accountId);
+            if (res.success && res.data) read[brokerId] = { account, onBudget: true, movements: res.data, fetchedAt };
             else console.warn(`Broker cash history not read from YNAB: ${res.error}`);
-        }
+        }));
         if (Object.keys(read).length > 0) setBrokerCashHistory(prev => ({ ...prev, ...read }));
     };
 

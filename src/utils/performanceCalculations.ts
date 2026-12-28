@@ -710,10 +710,12 @@ export function getNetWorthSeries(
             return timeline ? [{ brokerId: c.brokerId, current: c.current, timeline }] : [];
         });
         const knownIds = new Set(known.map(k => k.brokerId));
+        // Brokers left out of `cash` must not feed the estimate with their sales.
+        const estimatedIds = new Set(opts.cash.map(c => c.brokerId).filter(id => !knownIds.has(id)));
         const estimated = overlayLiquidity(
             base,
-            transactions.filter(t => !t.brokerId || !knownIds.has(t.brokerId)),
-            opts.cash.reduce((s, c) => s + (knownIds.has(c.brokerId) ? 0 : c.current), 0),
+            transactions.filter(t => !t.brokerId || estimatedIds.has(t.brokerId)),
+            opts.cash.reduce((s, c) => s + (estimatedIds.has(c.brokerId) ? c.current : 0), 0),
         );
         return estimated.map((p, i) => ({
             date: p.date,
