@@ -413,6 +413,14 @@ Risky and failed plans:
 
 Inside a level, money goes first to the goals it is already allocated to, then to the others, nearest date first; a surplus only ever moves up. Monthly savings are read from Expense Planning (*Savings from income*, the average of its YNAB history), or from the active PAC without YNAB; only the horizon and the return of each level are set here. Moving a holding between levels changes the plan only: no transaction is recorded. Once the plan is in use, its operations also show in **Operations** and on the Home.
 
+### Operations
+
+*Execute → Operations* is the one list of what is still to be done, each item with its action. What the Dashboard suggests is there too:
+
+- **Cash you can invest** — at the top, broker by broker, the same figure as the Dashboard's *You can invest*, and how much of it the investment plan or another account already takes.
+- **Rebalance parent and children** — a group at least 1 point off the ratio set on the Portfolios page (due from 5 points): the *Sell + buy* moves between its members, and the new cash that would do it without selling. *Queue moves…* sends them to Fund Relocation, where tax and fees are priced; nothing is proposed while that queue holds moves.
+- **Buy only, asset by asset** — every rebalance item lists its orders: quantity, asset, value and broker. When a portfolio has a *Liquidity* set but no cash allocated to it at a broker, its buys are still listed, and can be recorded once the cash is allocated.
+
 ### PAC
 
 Auto-track a recurring investment plan (*piano di accumulo*) — since the app has no background jobs, installments are only ever computed on the fly and only ever recorded when you confirm them.

@@ -4,8 +4,8 @@ import { isVirtualBondTicker } from '../../types';
 import { calculateAssets, isCashTicker, isGroupKey } from '../../utils/portfolioCalculations';
 import {
     detectBondMaturities, detectBrokerCash, detectCapex, detectCapexMatching, detectCapexSelling, detectFreeBrokerCash, detectFreeBuyPromos,
-    detectGoalFlows, detectLiquidity, detectPac, detectPriceHistory, detectPrices, detectRebalance, detectRelocationQueue, detectSyncs,
-    crossBrokerCash, detectPaidCapex, detectSinkingFunds, detectVirtualBonds, visibleTodos, type OperationTodo,
+    detectGoalFlows, detectGroupRatio, detectLiquidity, detectPac, detectPriceHistory, detectPrices, detectRebalance, detectRelocationQueue, detectSyncs,
+    crossBrokerCash, detectPaidCapex, detectSinkingFunds, detectVirtualBonds, investableCash, visibleTodos, type InvestableCash, type OperationTodo,
 } from '../../utils/operationsQueue';
 import { paidHints } from '../../utils/paidGoals';
 import { pinnedAllocationCoverage } from '../../utils/goalAllocationCoverage';
@@ -28,7 +28,7 @@ import { RESERVE_ALLOCATED_CASH_KEY } from '../../utils/brokerLiquidity';
 export const OPERATION_ICON: Record<OperationTodo['kind'], string> = {
     prices: '💱', liquidity: '🏦', 'broker-cash': '💶', pac: '📊', rebalance: '⚖️', 'capex-notes': '🧾', 'capex-bond': '🔎',
     'virtual-bond': '🧩', 'ynab-writeback': '🔁', 'ynab-revalue': '📈', 'capex-sync': '↻', backup: '☁️',
-    'goal-flows': '🔀', 'relocation-queue': '📦', 'capex-match': '🎯', 'price-history': '📉', 'bond-maturity': '📅',
+    'goal-flows': '🔀', 'group-ratio': '👪', 'relocation-queue': '📦', 'capex-match': '🎯', 'price-history': '📉', 'bond-maturity': '📅',
     'free-buy': '🎁', 'capex-sell': '💸', 'sinking-fund': '🪣', 'invest-plan': '🧭', 'wealth-plan': '🧱', 'capex-paid': '🧾',
 };
 
@@ -93,7 +93,7 @@ export const useOperationsTodos = (now: Date) => {
     const tracking = useTrackingPlan(false);
     const guard = checkYnabGuardBudget(ynabTrackingConfig, ynabConfig?.budgetId);
 
-    const detected = useMemo((): OperationTodo[] => {
+    const { detected, investable } = useMemo((): { detected: OperationTodo[]; investable: InvestableCash[] } => {
         const list: OperationTodo[] = [
             ...detectPac({
                 plans: pacPlans, executions: pacExecutions, now,
@@ -113,6 +113,9 @@ export const useOperationsTodos = (now: Date) => {
             ...detectGoalFlows({
                 goals, portfolios, transactions: scopedTransactions, brokers: scopedBrokers, assetSettings: effectiveAssetSettings, marketData,
                 targets: goalModeTargets, portfolioStates: goalFlowPortfolioStates, queued: relocationQueue,
+            }),
+            ...detectGroupRatio({
+                portfolios, transactions: scopedTransactions, brokers: scopedBrokers, assetSettings: effectiveAssetSettings, marketData, queued: relocationQueue,
             }),
             ...detectRelocationQueue({ queue: relocationQueue, portfolios }),
             ...detectBondMaturities({ portfolios, transactions, assetSettings: effectiveAssetSettings, marketData, now }),
@@ -153,9 +156,13 @@ export const useOperationsTodos = (now: Date) => {
         // Keeping, moving and investing cash read the same plan.
         const crossed = crossBrokerCash(list, { plan: cashPlan, brokers, portfolioName: id => portfolios.find(p => p.id === id)?.name });
         const invested = crossInvestmentPlan(crossed, investment.plan, id => brokers.find(b => b.id === id)?.name ?? id, cashPlan);
-        return [...invested, ...detectWealthPlan({
-            pyramid: wealth.pyramid, settings: wealth.settings, investing: invested.some(t => t.key === 'invest-plan'),
-        })];
+        const investing = invested.some(t => t.key === 'invest-plan');
+        const placed: Record<string, number> = {};
+        if (investing) investment.plan.lines.forEach(l => l.from.forEach(f => { placed[f.brokerId] = (placed[f.brokerId] ?? 0) + f.amount; }));
+        return {
+            detected: [...invested, ...detectWealthPlan({ pyramid: wealth.pyramid, settings: wealth.settings, investing })],
+            investable: investableCash({ found: list, crossed, placed, brokers }),
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [cashPlan, wealth, ynabSpendingHistoryByBudget, investment.plan, sinking, pacPlans, pacExecutions, priceTickers, marketData, brokers, ynabAccountMappings, operations, portfolios, scopedTransactions,
         effectiveAssetSettings, scopedBrokers, virtualBonds, transactions, ynabGoals, ynabGoalAllocations, tagOf, ynabConfig,
@@ -164,5 +171,5 @@ export const useOperationsTodos = (now: Date) => {
 
     const todos = useMemo(() => visibleTodos(detected, operations, now), [detected, operations, now]);
 
-    return { detected, todos, priceTickers, heldTickers, tagOf, tracking, ladder, investment, writebackInUse, reserveAllocatedCash };
+    return { detected, investable, todos, priceTickers, heldTickers, tagOf, tracking, ladder, investment, writebackInUse, reserveAllocatedCash };
 };

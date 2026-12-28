@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import Swal from 'sweetalert2';
 import { usePortfolio } from '../../context/PortfolioContext';
 import type { BrokerLiquiditySyncRow, OperationRecord, Transaction } from '../../types';
+import { getVirtualBondTicker } from '../../types';
 import type { OperationTodo } from '../../utils/operationsQueue';
 import { OPERATION_ICON as KIND_ICON, useOperationsTodos } from './useOperationsTodos';
 import { capexBondMatch, capexBondPortfolioIds } from '../../utils/capexBondMatch';
@@ -27,6 +28,27 @@ const VIEW_LABEL: Record<NonNullable<OperationTodo['view']>, string> = {
 };
 
 const SNOOZE_DAYS = 7;
+const eur0 = (v: number) => `€${Math.round(v).toLocaleString('en-IE')}`;
+
+/** What an item is made of: its moves, or its orders asset by asset. */
+const TodoLines: React.FC<{ todo: OperationTodo; nameOf: (ticker: string) => string; brokerName: (id?: string) => string | undefined }> = ({ todo, nameOf, brokerName }) => {
+    const orders = todo.orders ?? todo.preview ?? [];
+    if (orders.length === 0 && !todo.lines?.length) return null;
+    return (
+        <ul className="ops-lines">
+            {todo.lines?.map(l => <li key={l.label}><span className="ops-line-tag">{l.label}</span><span>{l.text}</span></li>)}
+            {orders.map(o => (
+                <li key={o.id}>
+                    <span className={`ops-line-tag is-${o.direction.toLowerCase()}`}>{o.direction}</span>
+                    <span>
+                        {o.amount.toLocaleString('en-IE', { maximumFractionDigits: 4 })} × <b>{nameOf(o.ticker)}</b> · {eur0(o.amount * o.price)}
+                        {brokerName(o.brokerId) && ` · ${brokerName(o.brokerId)}`}
+                    </span>
+                </li>
+            ))}
+        </ul>
+    );
+};
 
 /**
  * Execute → Operations: one list of what is still to be done, wherever it was
@@ -51,7 +73,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
     const currencyIso = ynabConfig?.currencyIso || 'EUR';
     const fmt = (v: number) => formatCurrencyExact(v, currencyIso);
     const [now, setNow] = useState(() => new Date());
-    const { detected, todos, priceTickers, heldTickers, tagOf, tracking, ladder, investment, writebackInUse } = useOperationsTodos(now);
+    const { detected, investable, todos, priceTickers, heldTickers, tagOf, tracking, ladder, investment, writebackInUse, reserveAllocatedCash } = useOperationsTodos(now);
 
     const snoozed = operations.filter(r => r.status === 'snoozed' && r.until && new Date(r.until) > now);
     const history = operations.filter(r => r.status === 'done');
@@ -141,7 +163,8 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
                 finally { setBusyKey(null); setNow(new Date()); }
                 return;
             }
-            case 'goal-flows': {
+            case 'goal-flows':
+            case 'group-ratio': {
                 const requests = todo.requests ?? [];
                 setRelocationQueue(prev => [...prev, ...requests]);
                 record(todo, `${requests.length} move${requests.length === 1 ? '' : 's'} queued in Capital Allocation`);
@@ -258,6 +281,10 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
     const activePlan = active?.planId ? pacPlans.find(p => p.id === active.planId) : undefined;
     const activeBond = active?.virtualBondId ? virtualBonds.find(v => v.id === active.virtualBondId) : undefined;
 
+    const assetName = (ticker: string) => effectiveAssetSettings.find(a => a.ticker.toUpperCase() === ticker.toUpperCase())?.label
+        || virtualBonds.find(v => getVirtualBondTicker(v.id) === ticker)?.label || ticker;
+    const brokerName = (id?: string) => brokers.find(b => b.id === id)?.name;
+
     const dateTime = (iso: string) => new Date(iso).toLocaleString('en-IE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
     return (
@@ -277,6 +304,30 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
                 </div>
             </div>
 
+            {investable.length > 0 && (
+                <section className="ops-section">
+                    <h3 className="ops-title">Cash you can invest</h3>
+                    <ul className="ops-cash">
+                        {investable.map(c => (
+                            <li key={c.brokerId}>
+                                <span className="ops-cash-name">{c.name}</span>
+                                <strong>{eur0(c.amount)}</strong>
+                                {(c.inPlan >= 1 || c.wired >= 1) && (
+                                    <span className="ops-detail">
+                                        {[
+                                            c.inPlan >= 1 ? `${eur0(c.inPlan)} in the investment plan` : '',
+                                            c.wired >= 1 ? `${eur0(c.wired)} kept for another account` : '',
+                                            c.rest >= 1 ? `${eur0(c.rest)} left` : '',
+                                        ].filter(Boolean).join(' · ')}
+                                    </span>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                    <p className="ops-hint">By broker, as on the Dashboard: above its minimum{reserveAllocatedCash ? ' and the cash allocated to portfolios' : ''}. The actions are in the list below.</p>
+                </section>
+            )}
+
             <section className="ops-section">
                 <h3 className="ops-title">To do <span className="ops-count">{todos.length}</span></h3>
                 {todos.length === 0 && <div className="ops-empty">Nothing to do right now.</div>}
@@ -290,6 +341,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
                                     {t.urgency === 'overdue' && <span className="ops-tag ops-tag-overdue">overdue</span>}
                                 </div>
                                 <div className="ops-detail">{t.detail}</div>
+                                <TodoLines todo={t} nameOf={assetName} brokerName={brokerName} />
                             </div>
                             <div className="ops-actions">
                                 {t.kind === 'pac' && <button type="button" className="btn btn-sm" onClick={() => skipPac(t)}>Skip</button>}
@@ -489,6 +541,15 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
                 .ops-main { flex: 1; min-width: 0; }
                 .ops-item-title { font-weight: 600; font-size: 0.9rem; display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
                 .ops-detail { font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.15rem; overflow-wrap: anywhere; }
+                .ops-lines { list-style: none; margin: 0.4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; }
+                .ops-lines li { display: flex; align-items: baseline; gap: 0.45rem; }
+                .ops-lines li > span:last-child { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+                .ops-line-tag { flex-shrink: 0; font-size: 0.66rem; font-weight: 700; border-radius: 4px; padding: 0.05rem 0.35rem; color: var(--text-secondary); background: var(--bg-secondary); }
+                .ops-line-tag.is-buy { color: var(--color-success); background: rgba(16, 185, 129, 0.14); }
+                .ops-line-tag.is-sell { color: var(--color-danger); background: rgba(239, 68, 68, 0.14); }
+                .ops-cash { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0.5rem; }
+                .ops-cash li { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.7rem 0.9rem; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-md); font-variant-numeric: tabular-nums; }
+                .ops-cash-name { font-size: 0.8rem; color: var(--text-secondary); }
                 .ops-tag { font-size: 0.66rem; font-weight: 700; border-radius: 999px; padding: 0.05rem 0.45rem; text-transform: uppercase; }
                 .ops-tag-overdue { color: var(--color-danger); background: rgba(239, 68, 68, 0.14); }
                 .ops-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
@@ -521,7 +582,7 @@ const hasAction = (t: OperationTodo): boolean => {
 };
 
 const actionLabel = (t: OperationTodo): string => {
-    if (t.view && !t.orders && t.kind !== 'goal-flows') return `Open ${VIEW_LABEL[t.view]}`;
+    if (t.view && !t.orders && t.kind !== 'goal-flows' && t.kind !== 'group-ratio') return `Open ${VIEW_LABEL[t.view]}`;
     switch (t.kind) {
         case 'prices': return 'Update prices';
         case 'liquidity': return 'Update…';
@@ -535,7 +596,8 @@ const actionLabel = (t: OperationTodo): string => {
         case 'ynab-revalue': return 'Revalue…';
         case 'capex-sync': return 'Sync…';
         case 'backup': return 'Back up';
-        case 'goal-flows': return 'Queue moves…';
+        case 'goal-flows':
+        case 'group-ratio': return 'Queue moves…';
         case 'capex-match': return 'Review orders…';
         case 'bond-maturity': return 'Register…';
         case 'price-history': return 'Update history';

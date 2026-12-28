@@ -14,6 +14,8 @@ import { capexBondMatch, type CapexBondRules } from './capexBondMatch';
 import { capexNotesOutOfDate } from './ynabCapexNotes';
 import { amountTargetOrders, amountTargetUnits, planAmountBuys, resolveAmountTargets } from './amountTargets';
 import { buildGoalFlowPlan, goalFlowMoveToRequest, LIQUIDITY_LEVEL_ID } from './goalFlows';
+import { groupRatioDrifts } from './groupRatioDrift';
+import { buildMergedPortfolioView } from './mergedPortfolioView';
 import type { RelocationRequest } from './fundRelocation';
 import type { MaturityLadder } from './maturityLadder';
 import type { CashPlan } from './cashPlan';
@@ -46,7 +48,11 @@ export interface OperationTodo {
     amount?: number;
     /** Rebalance / capex matching / bond redemption: the orders it would create. */
     orders?: Transaction[];
-    /** Buckets moves: what goes into the Capital Allocation queue. */
+    /** Buys to show only: no cash at a broker backs them yet, so they cannot be recorded. */
+    preview?: Transaction[];
+    /** What it is made of, one line each (parent/child moves). */
+    lines?: { label: string; text: string }[];
+    /** Buckets and parent/child moves: what goes into the Capital Allocation queue. */
     requests?: RelocationRequest[];
     /** Broker cash crossed with the cash plan: the wire it proposes (broker ids). */
     transfer?: { from: string; to: string; amount: number };
@@ -73,6 +79,8 @@ export const BROKER_CASH_TOLERANCE = 100;
 export const REBALANCE_DRIFT_POINTS = 5;
 /** A bucket (or the cash level) this many points off its target asks for moves between portfolios. */
 export const GOAL_FLOW_DRIFT_POINTS = 3;
+/** A parent/child group is worth a to-do from this many points off its ratio, as on the Home card. */
+export const GROUP_RATIO_NOTICE_POINTS = 1;
 /** Price history older than this (days) is due for a refresh. */
 export const HISTORY_MAX_AGE_DAYS = 7;
 /** A bond maturing within this many days is announced, to plan where the money goes. */
@@ -273,10 +281,98 @@ export const detectRebalance = (input: {
                 urgency: 'due', title: `Invest ${portfolio.name}'s cash (Buy only)`,
                 detail: `${eur0(deployable)} to deploy${capped ? ` (${eur0(portfolio.liquidity || 0)} set on the portfolio, capped to the cash at the broker${preferredBroker ? '' : 's'})` : ''} · ${orders.length} order${orders.length === 1 ? '' : 's'}`,
             });
+        } else if ((portfolio.liquidity || 0) >= BROKER_CASH_TOLERANCE) {
+            // The Dashboard's Buy only column sizes these on the Liquidity typed
+            // on the portfolio; without cash at a broker they are shown, not run.
+            const planned = computeBuyOnly(pc, resolved, input.marketData);
+            const preview = buildRebalanceOrders({ mode: 'BuyOnly', portfolioCalc: pc, resolved, marketData: input.marketData, buyOnly: planned, allTransactions: input.transactions, preferredBroker });
+            if (preview.length > 0) out.push({
+                key: `rebalance:${portfolio.id}:buyonly-unfunded`, kind: 'rebalance', portfolioId: portfolio.id, mode: 'BuyOnly', preview,
+                urgency: 'info', view: 'dashboard', title: `Buy only for ${portfolio.name}: cash to allocate first`,
+                detail: `${eur0(portfolio.liquidity || 0)} of Liquidity set on the portfolio, ${eur0(deployable)} allocated to it${preferredBroker ? ` on ${preferredBroker.name}` : ' on the brokers'} · allocate the cash on the Brokers page to record these buys`,
+            });
         }
         return out;
     });
 };
+
+/**
+ * Parent/child groups off the ratio set on the Portfolios page: the moves
+ * between members the Dashboard's group panel shows (Sell + Buy), to queue in
+ * Capital Allocation where tax and fees are priced, and the Buy only way back.
+ */
+export const detectGroupRatio = (input: {
+    portfolios: Portfolio[];
+    transactions: Transaction[];
+    brokers: Broker[];
+    assetSettings: AssetDefinition[];
+    marketData: Record<string, { price: number; lastUpdated: string }>;
+    queued: RelocationRequest[];
+}): OperationTodo[] => {
+    // Queued moves will change the ratio: it is read again once they are executed.
+    if (input.queued.length > 0) return [];
+    const name = (id: string) => input.portfolios.find(p => p.id === id)?.name ?? '—';
+    return groupRatioDrifts(buildMergedPortfolioView(input).groups, name).flatMap((d): OperationTodo[] => {
+        if (d.driftPoints < GROUP_RATIO_NOTICE_POINTS || d.moves.length === 0) return [];
+        const buyers = d.members.filter(m => m.buy >= 0.5);
+        return [{
+            key: `group-ratio:${d.parentId}`, kind: 'group-ratio', portfolioId: d.parentId, view: 'fundRelocation',
+            urgency: d.driftPoints >= REBALANCE_DRIFT_POINTS ? 'due' : 'info',
+            requests: d.moves.map(m => ({
+                from: { kind: 'portfolio', portfolioId: m.fromId }, to: { kind: 'portfolio', portfolioId: m.toId }, netAmount: m.amount,
+            })),
+            title: `Rebalance parent and children: ${name(d.parentId)}`,
+            detail: `${d.driftPoints.toFixed(1)} points off the ratio · ${d.members.map(m => `${m.name} ${(m.currentShare * 100).toFixed(1)}% / ${(m.targetShare * 100).toFixed(0)}%`).join(', ')}`,
+            lines: [
+                { label: 'Sell + buy', text: d.moves.map(m => `${name(m.fromId)} → ${name(m.toId)} ${eur0(m.amount)}`).join(', ') },
+                ...(buyers.length > 0 ? [{
+                    label: 'Buy only',
+                    text: `or add ${eur0(d.buyOnlyCash)} of new cash: ${buyers.map(m => `${m.name} +${eur0(m.buy)}`).join(', ')}${d.buyOnlyPartial ? ' (a member at 0% keeps its money)' : ''}`,
+                }] : []),
+            ],
+        }];
+    });
+};
+
+/** What a broker can invest, as its Dashboard card says, and where that cash is already going. */
+export interface InvestableCash {
+    brokerId: string;
+    name: string;
+    /** The Dashboard's "You can invest". */
+    amount: number;
+    /** Of it, placed by the investment plan. */
+    inPlan: number;
+    /** Of it, kept by the cash plan for another account. */
+    wired: number;
+    /** Of it, free of both. */
+    rest: number;
+}
+
+/**
+ * Investable cash broker by broker. The to-dos split and merge it (cash plan,
+ * investment plan), so the Dashboard's figure can be on none of them: here it
+ * is whole. `found` are the broker-cash to-dos as detected, `crossed` the same
+ * after the cash plan, `placed` what the investment plan takes per broker.
+ */
+export const investableCash = (input: {
+    found: OperationTodo[];
+    crossed: OperationTodo[];
+    placed: Record<string, number>;
+    brokers: Broker[];
+}): InvestableCash[] => input.found
+    .filter(t => t.kind === 'broker-cash' && !!t.brokerId && (t.amount ?? 0) > 0)
+    .map(t => {
+        const cents = (v: number) => Math.round(v * 100) / 100;
+        const brokerId = t.brokerId!;
+        const amount = t.amount!;
+        const left = Math.min(amount, Math.max(0, input.crossed.find(c => c.key === t.key)?.amount ?? 0));
+        const inPlan = Math.min(left, input.placed[brokerId] ?? 0);
+        return {
+            brokerId, name: input.brokers.find(b => b.id === brokerId)?.name ?? brokerId,
+            amount: cents(amount), inPlan: cents(inPlan), wired: cents(amount - left), rest: cents(left - inPlan),
+        };
+    })
+    .sort((a, b) => b.amount - a.amount);
 
 /**
  * Buy only orders investing `amount` of a broker's free cash in a portfolio:
@@ -776,7 +872,7 @@ export const addOperationRecord = (records: OperationRecord[], record: Operation
 
 const KINDS = new Set<OperationKind>([
     'prices', 'liquidity', 'broker-cash', 'pac', 'rebalance', 'capex-notes', 'capex-bond', 'virtual-bond', 'ynab-writeback', 'ynab-revalue', 'capex-sync', 'backup',
-    'goal-flows', 'relocation-queue', 'capex-match', 'price-history', 'bond-maturity', 'free-buy', 'capex-sell', 'sinking-fund', 'invest-plan', 'wealth-plan', 'capex-paid',
+    'goal-flows', 'group-ratio', 'relocation-queue', 'capex-match', 'price-history', 'bond-maturity', 'free-buy', 'capex-sell', 'sinking-fund', 'invest-plan', 'wealth-plan', 'capex-paid',
 ]);
 
 export function normalizeOperations(raw: unknown): OperationRecord[] {

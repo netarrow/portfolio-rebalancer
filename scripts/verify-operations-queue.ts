@@ -3,7 +3,7 @@
 // Run with: npx esbuild scripts/verify-operations-queue.ts --bundle --format=esm --platform=node | node --input-type=module
 import {
     addOperationRecord, buildCashInvestOrders, detectBondMaturities, crossBrokerCash, detectBrokerCash, detectSinkingFunds, detectCapexMatching, detectFreeBrokerCash, detectFreeBuyPromos,
-    detectGoalFlows, detectPriceHistory, detectRelocationQueue, detectLiquidity, detectPac, detectPrices, detectRebalance, detectSyncs, detectVirtualBonds,
+    detectGoalFlows, detectGroupRatio, investableCash, detectPriceHistory, detectRelocationQueue, detectLiquidity, detectPac, detectPrices, detectRebalance, detectSyncs, detectVirtualBonds,
     normalizeOperations, visibleTodos, type OperationTodo,
 } from '../src/utils/operationsQueue';
 import type { CashPlan } from '../src/utils/cashPlan';
@@ -58,7 +58,36 @@ const buy = detectRebalance({ portfolios: [cashPf], transactions: [tx('AAA', 50,
     .find(t => t.mode === 'BuyOnly');
 check('buy only capped to the real cash', [buy?.detail.startsWith('€500 to deploy'), buy?.orders?.reduce((s, o) => s + o.amount * o.price, 0)], [true, 500]);
 check('a leftover under €100: no buy only', detectRebalance({ portfolios: [{ ...cashPf, liquidity: 27 }], transactions: [tx('AAA', 50, 10), tx('BBB', 50, 10)], assetSettings: [], marketData: prices, brokers: [thin] }).map(t => t.mode).filter(m => m === 'BuyOnly'), []);
-check('no cash at the broker: no buy only', detectRebalance({ portfolios: [cashPf], transactions: [tx('AAA', 50, 10), tx('BBB', 50, 10)], assetSettings: [], marketData: prices, brokers: [{ ...thin, currentLiquidity: 0 }] }).length, 0);
+check('no cash at the broker: no buy only', detectRebalance({ portfolios: [cashPf], transactions: [tx('AAA', 50, 10), tx('BBB', 50, 10)], assetSettings: [], marketData: prices, brokers: [{ ...thin, currentLiquidity: 0 }] }).filter(t => t.orders).length, 0);
+const unfunded = detectRebalance({ portfolios: [cashPf], transactions: [tx('AAA', 50, 10), tx('BBB', 50, 10)], assetSettings: [], marketData: prices, brokers: [{ ...thin, currentLiquidity: 0 }] });
+check('no cash at the broker: the Dashboard\'s buys are shown, not executable', unfunded.map(t => [t.key, t.urgency, t.preview?.map(o => [o.direction, o.ticker, o.amount])]),
+    [['rebalance:pf:buyonly-unfunded', 'info', [['Buy', 'AAA', 250], ['Buy', 'BBB', 250]]]]);
+
+// Parent/child ratio: 80/20 configured, held 50/50
+{
+    const parent = { id: 'pf', name: 'Core', groupSharePercent: 80 } as Portfolio;
+    const child = { id: 'kid', name: 'Buffer', parentId: 'pf', groupSharePercent: 20 } as Portfolio;
+    const run = (a: number, b: number, queued: Parameters<typeof detectGroupRatio>[0]['queued'] = []) => detectGroupRatio({
+        portfolios: [parent, child], transactions: [tx('AAA', a, 10), { ...tx('BBB', b, 10), portfolioId: 'kid' }],
+        brokers: [], assetSettings: [], marketData: prices, queued,
+    });
+    const off = run(50, 50);
+    check('group ratio: the move back to it', off.map(t => [t.key, t.urgency, t.requests]), [['group-ratio:pf', 'due', [
+        { from: { kind: 'portfolio', portfolioId: 'kid' }, to: { kind: 'portfolio', portfolioId: 'pf' }, netAmount: 300 }]]]);
+    check('group ratio: both ways back', off[0].lines?.map(l => l.text), ['Buffer → Core €300', 'or add €1,500 of new cash: Core +€1,500']);
+    check('group ratio: a small drift is a notice', run(78, 22).map(t => t.urgency), ['info']);
+    check('group ratio: in line', run(80, 20).length, 0);
+    check('group ratio: waits for the queue', run(50, 50, off[0].requests).length, 0);
+}
+
+// Investable cash: the Dashboard's figure stays whole, whoever takes it
+{
+    const cash = (brokerId: string, amount: number): OperationTodo => ({ key: `broker-cash:${brokerId}`, kind: 'broker-cash', brokerId, amount, title: '', detail: '', urgency: 'due' });
+    const names = ['a', 'b', 'c'].map(id => ({ id, name: id.toUpperCase() } as Broker));
+    check('investable: split between plan, other account and free', investableCash({
+        found: [cash('a', 4000), cash('b', -500), cash('c', 5000)], crossed: [cash('a', 3000), cash('b', -500)], placed: { a: 2500 }, brokers: names,
+    }).map(c => [c.name, c.amount, c.inPlan, c.wired, c.rest]), [['C', 5000, 0, 5000, 0], ['A', 4000, 2500, 1000, 500]]);
+}
 
 // Virtual bonds with parked cash
 const vb = { id: 'v1', label: 'BTP ~2032', targetMaturityDate: '2032-06-01', universe: 'IT', minMonthsBefore: 1, maxMonthsBefore: 6, createdAt: '' } as const;
