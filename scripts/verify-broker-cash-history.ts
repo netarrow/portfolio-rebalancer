@@ -1,0 +1,53 @@
+// Net worth with the brokers' real past cash (YNAB movements), and the return curve.
+// Run with: npx tsx scripts/verify-broker-cash-history.ts
+import type { Transaction, PriceHistoryMap } from '../src/types';
+import { brokerCashOf, cashTimeline, type BrokerCash } from '../src/utils/brokerCashHistory';
+import { computeTWR, getCashFlowsByDate, getNetWorthSeries, getPortfolioValueSeries, getReturnSeries } from '../src/utils/performanceCalculations';
+
+let failures = 0;
+const check = (name: string, actual: unknown, expected: unknown) => {
+    const ok = JSON.stringify(actual) === JSON.stringify(expected);
+    if (!ok) failures++;
+    console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `: ${JSON.stringify(actual)} ≠ ${JSON.stringify(expected)}`}`);
+};
+const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+const tx = (ticker: string, amount: number, price: number, date: string, direction = 'Buy', brokerId = 'b1') =>
+    ({ id: `${ticker}${date}${direction}`, ticker, amount, price, date, direction, brokerId, portfolioId: 'p' }) as Transaction;
+const flat = (price: number) => ({ granularity: 'D' as const, points: Array.from({ length: 101 }, (_, i) => [day(100 - i), price] as [string, number]) });
+const prices: PriceHistoryMap = { OLD: flat(100), AAA: flat(90), BBB: flat(90) };
+const old = tx('OLD', 150, 100, day(90));
+const buys = [tx('AAA', 10, 90, day(20)), tx('BBB', 10, 90, day(20))];
+const values = (txs: Transaction[], cash: BrokerCash[]) =>
+    [...new Set(getNetWorthSeries(txs, prices, { cash }).map(p => Math.round(p.value * 100) / 100))];
+const opening: [string, number] = [day(95), 20000];
+const paidOld: [string, number] = [day(90), -15000];
+
+check('buys already in YNAB: flat', values([old, ...buys], [{ brokerId: 'b1', current: 3200, movements: [opening, paidOld, [day(20), -900], [day(20), -900]] }]), [20000]);
+check('settled two days later: still flat', values([old, ...buys], [{ brokerId: 'b1', current: 3200, movements: [opening, paidOld, [day(18), -900], [day(18), -900]] }]), [20000]);
+check('recorded as one movement: flat', values([old, ...buys], [{ brokerId: 'b1', current: 3200, movements: [opening, paidOld, [day(18), -1800]] }]), [20000]);
+check('not in YNAB yet: flat', values([old, ...buys], [{ brokerId: 'b1', current: 3200, movements: [opening, paidOld] }]), [20000]);
+check('all cash spent, none left today: flat', values([old, ...buys], [{ brokerId: 'b1', current: 0, movements: [[day(95), 16800], paidOld, [day(20), -1800]] }]), [16800]);
+check('a fee is a real loss', values([old, ...buys], [{ brokerId: 'b1', current: 3190, movements: [opening, paidOld, [day(20), -905], [day(20), -905]] }]), [20000, 19990]);
+check('a deposit is a step on its own day',
+    getNetWorthSeries([old], prices, { cash: [{ brokerId: 'b1', current: 1500, movements: [[day(95), 15000], paidOld, [day(40), 1500]] }] }).filter((p, i, a) => i > 0 && p.value !== a[i - 1].value).map(p => p.date), [day(40)]);
+check('balance changed by hand shifts the line, no last-day step', values([old], [{ brokerId: 'b1', current: 5100, movements: [opening, paidOld] }]), [20100]);
+check('unrelated spending of another size is not taken for a trade',
+    cashTimeline({ brokerId: 'b1', current: 0, movements: [[day(30), 1000], [day(19), -1000]] }, [tx('AAA', 1, 90, day(20))], day(0)), [[day(30), 1000], [day(19), 0]]);
+
+// A broker without movements keeps the estimate, next to one that has them.
+const other = [tx('AAA', 10, 90, day(50), 'Buy', 'b2'), tx('AAA', 10, 90, day(30), 'Sell', 'b2'), tx('BBB', 10, 90, day(10), 'Buy', 'b2')];
+check('mixed brokers', values([old, ...other], [{ brokerId: 'b1', current: 5000, movements: [opening, paidOld] }, { brokerId: 'b2', current: 50 }]), [20050, 20950]);
+check('no movements at all = the previous estimate',
+    getNetWorthSeries([old, ...other], prices, { cash: [{ brokerId: 'b1', current: 70 }] }), getNetWorthSeries([old, ...other], prices, { liquidity: 70 }));
+check('a history from another account is ignored',
+    brokerCashOf([{ id: 'b1', name: 'B', currentLiquidity: 5 }], { b1: { account: 'x:old', movements: [opening], fetchedAt: '' } }, { b1: { budgetId: 'x', accountId: 'new' } }), [{ brokerId: 'b1', current: 5 }]);
+
+const base = getPortfolioValueSeries([old, ...buys], prices, { portfolioId: 'p' });
+check('value goes up on a buy', base[base.length - 1].value - base[0].value, 1800);
+check('return does not', [...new Set(getReturnSeries(base, getCashFlowsByDate([old, ...buys], 'p')).map(p => p.value))], [0]);
+const moving: PriceHistoryMap = { ...prices, OLD: { granularity: 'D', points: [[day(90), 100], [day(50), 95], [day(5), 104]] } };
+const s = getPortfolioValueSeries([old, ...buys], moving), f = getCashFlowsByDate([old, ...buys]);
+check('return curve ends on the TWR', getReturnSeries(s, f).at(-1)!.value.toFixed(9), computeTWR(s, f).toFixed(9));
+
+console.log(failures ? `\n${failures} FAILED` : '\nall passed');
+if (failures) process.exit(1);

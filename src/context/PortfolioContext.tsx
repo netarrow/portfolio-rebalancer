@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useMemo, useEffect, useState, useRef } from 'react';
 import { calculateAssets, isGroupKey, isCashTicker, isVirtualBondTicker } from '../utils/portfolioCalculations';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import type { Transaction, Asset, AssetClass, PortfolioSummary, AssetSubClass, Portfolio, AllocationGroup, AssetDefinition, Broker, MacroAllocation, GoalAllocation, AssetAllocationSettings, PortfolioTargetConfig, LiquidityTargetConfig, Goal, YnabConfig, YnabCategory, YnabCategoryMapping, YnabMappingTarget, YnabFundingSettings, YnabCategoryGroupSummary, YnabGoal, SinkingCycle, YnabGoalAllocation, YnabGoalSyncCandidate, YnabMacroCategory, YnabMacroMappings, YnabDecisionHorizon, YnabLinkedCategory, YnabMonthSnapshot, YnabSpendingHistoryByBudget, PriceHistoryMap, PricePoint, VirtualBond, FreeCommissionPeriod, PlannedForecastExpense, AssetScope, Person, YnabAccountMapping, YnabAccountMappings, YnabBudgetRef, BrokerLiquiditySyncRow, BrokerAccrual, PacPlan, PacExecution, PriceSource, GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabGoalQuote, OperationRecord, SecurityBufferSettings, WealthPlanSettings } from '../types';
+import type { Transaction, Asset, AssetClass, PortfolioSummary, AssetSubClass, Portfolio, AllocationGroup, AssetDefinition, Broker, MacroAllocation, GoalAllocation, AssetAllocationSettings, PortfolioTargetConfig, LiquidityTargetConfig, Goal, YnabConfig, YnabCategory, YnabCategoryMapping, YnabMappingTarget, YnabFundingSettings, YnabCategoryGroupSummary, YnabGoal, SinkingCycle, YnabGoalAllocation, YnabGoalSyncCandidate, YnabMacroCategory, YnabMacroMappings, YnabDecisionHorizon, YnabLinkedCategory, YnabMonthSnapshot, YnabSpendingHistoryByBudget, PriceHistoryMap, PricePoint, VirtualBond, FreeCommissionPeriod, PlannedForecastExpense, AssetScope, Person, YnabAccountMapping, YnabAccountMappings, BrokerCashHistory, YnabBudgetRef, BrokerLiquiditySyncRow, BrokerAccrual, PacPlan, PacExecution, PriceSource, GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabGoalQuote, OperationRecord, SecurityBufferSettings, WealthPlanSettings } from '../types';
 import { getVirtualBondTicker, getVirtualBondId, DEFAULT_YNAB_FUNDING_SETTINGS, DEFAULT_SECURITY_BUFFER_SETTINGS, DEFAULT_WEALTH_PLAN_SETTINGS, EMPTY_YNAB_TRACKING_CONFIG } from '../types';
 import { normalizeYnabTrackingConfig, withEntry } from '../utils/ynabTrackingPlan';
 import { checkYnabGuardBudget, checkYnabWriteTarget } from '../utils/ynabWriteGuard';
@@ -16,9 +16,9 @@ import { normalizeWealthPlanSettings } from '../utils/wealthPyramid';
 import { addPeriods, carryInFor, computeInstalment, generateInstalments } from '../utils/pacSchedule';
 import type { PortfolioInstalment } from '../utils/pacPortfolio';
 import { fetchAssetHistory } from '../services/marketData';
-import { listBudgets as ynabListBudgets, getCurrentMonthCategories as ynabGetCategories, getAverageBudgetedByCategory as ynabGetAverages, listCategoryGroups as ynabListGroups, getGoalCategories as ynabGetGoalCategories, getMonthlyBudgetSnapshots as ynabGetMonthlySnapshots, listAccounts as ynabListAccounts, listAccountsByBudget as ynabListAccountsByBudget, rollingMonthsIso, milliunitsToEur, createTransactions as ynabCreateTransactions, deleteTransaction as ynabDeleteTransaction, createTrackingAccount as ynabCreateTrackingAccount, updateTransaction as ynabUpdateTransaction, updateCategory as ynabUpdateCategory } from '../services/ynabApi';
+import { listBudgets as ynabListBudgets, getCurrentMonthCategories as ynabGetCategories, getAverageBudgetedByCategory as ynabGetAverages, listCategoryGroups as ynabListGroups, getGoalCategories as ynabGetGoalCategories, getMonthlyBudgetSnapshots as ynabGetMonthlySnapshots, listAccounts as ynabListAccounts, listAccountsByBudget as ynabListAccountsByBudget, listAccountMovements as ynabListAccountMovements, rollingMonthsIso, milliunitsToEur, createTransactions as ynabCreateTransactions, deleteTransaction as ynabDeleteTransaction, createTrackingAccount as ynabCreateTrackingAccount, updateTransaction as ynabUpdateTransaction, updateCategory as ynabUpdateCategory } from '../services/ynabApi';
 import type { YnabBudgetSummary, YnabAccountSummary } from '../services/ynabApi';
-import { assignYnabAccountMapping, groupMappingsByBudget, normalizeYnabAccountMappings } from '../utils/ynabAccountMappings';
+import { assignYnabAccountMapping, groupMappingsByBudget, mappingKey, normalizeYnabAccountMappings } from '../utils/ynabAccountMappings';
 import { computeBrokerAccrual, isRemunerationActive, todayIso as currentIsoDate } from '../utils/brokerRemuneration';
 import { getExcludedBrokerIds, hasScopeFlags } from '../utils/assetScope';
 import { parseGoalDescriptor, nativeGoalTarget } from '../utils/ynabGoalParser';
@@ -99,6 +99,9 @@ interface PortfolioContextType {
     // Day-by-day price history (local-only, NOT synced to Azure; separate backup JSON)
     priceHistory: PriceHistoryMap;
     refreshHistory: () => Promise<void>;
+    // Past cash movements of the brokers linked to a YNAB account (local-only cache)
+    brokerCashHistory: BrokerCashHistory;
+    refreshBrokerCashHistory: () => Promise<void>;
     importPriceHistory: (history: PriceHistoryMap, mode: 'merge' | 'replace') => boolean;
     // Private-tier "Update Price" unlock key (local-only, never synced to Azure).
     privateTierKey: string;
@@ -419,6 +422,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     // Forecast expenses derived from YNAB goals. null = never seeded (auto-import
     // on first eligible goals), [] = user deliberately emptied the plan.
     const [storedPlannedForecastExpenses, setStoredPlannedForecastExpenses] = useLocalStorage<PlannedForecastExpense[] | null>('portfolio_forecast_planned_expenses', null);
+    // Broker cash movements, local-only: read again from YNAB in one request per broker.
+    const [brokerCashHistory, setBrokerCashHistory] = useLocalStorage<BrokerCashHistory>('portfolio_broker_cash_history', {});
     // Rolling-year spending history is local-only (like priceHistory): it can
     // grow large and is rebuilt from YNAB with a single sync. Keyed by budget id;
     // the legacy shape was a bare array for the primary budget (migration below),
@@ -1805,6 +1810,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setGoalAllocations({});
         setGoals([]);
         setPriceHistory({});
+        setBrokerCashHistory({});
         setVirtualBonds([]);
         // Placements name the portfolios just deleted.
         updateWealthPlan(prev => ({ ...prev, placements: {} }));
@@ -3823,6 +3829,22 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
     };
 
+    // A broker that can't be read keeps the movements it had.
+    const refreshBrokerCashHistory = async () => {
+        const apiKey = ynabConfig?.apiKey;
+        const mappings = Object.entries(normalizeYnabAccountMappings(ynabAccountMappings, ynabConfig?.budgetId));
+        if (!apiKey || mappings.length === 0) return;
+        const results = await Promise.all(mappings.map(async ([brokerId, m]) =>
+            ({ brokerId, account: mappingKey(m), res: await ynabListAccountMovements(apiKey, m.budgetId, m.accountId) })));
+        const fetchedAt = new Date().toISOString();
+        const read: BrokerCashHistory = {};
+        for (const { brokerId, account, res } of results) {
+            if (res.success && res.data) read[brokerId] = { account, movements: res.data, fetchedAt };
+            else console.warn(`Broker cash history not read from YNAB: ${res.error}`);
+        }
+        if (Object.keys(read).length > 0) setBrokerCashHistory(prev => ({ ...prev, ...read }));
+    };
+
     // Apply the picked rows. A broker can carry one of each kind: the YNAB
     // balance replaces its liquidity, the interest is then added on top, so
     // picking both yields "bank balance + interest".
@@ -3867,6 +3889,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }));
         if (ynabRows.length > 0) {
             setYnabConfigState(prev => prev ? { ...prev, lastAccountsSyncAt: new Date().toISOString() } : prev);
+            void refreshBrokerCashHistory();
         }
         return {
             ok: true,
@@ -3989,6 +4012,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setYnabCategories([]);
         setYnabMappings([]);
         setYnabAccountMappings({});
+        setBrokerCashHistory({});
         setYnabTrackingConfig(EMPTY_YNAB_TRACKING_CONFIG);
         // Goals created here never came from YNAB: they stay, with their investments.
         const kept = ynabGoals.filter(isToolGoal);
@@ -4385,6 +4409,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         refreshPrices,
         priceHistory,
         refreshHistory,
+        brokerCashHistory,
+        refreshBrokerCashHistory,
         importPriceHistory,
         privateTierKey,
         setPrivateTierKey,

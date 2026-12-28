@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Chart from 'react-apexcharts';
 import { usePortfolio } from '../../context/PortfolioContext';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useEcbDepositRates } from '../../hooks/useEcbDepositRates';
-import { getPortfolioValueSeries, getNetWorthSeries, getAssetPriceSeries, getCashFlowsByDate, getAssetDistributionFlows, computeTWR, computeXIRR, computeReturnStats, computeDrawdownAnalysis, type PortfolioScope } from '../../utils/performanceCalculations';
+import { getPortfolioValueSeries, getNetWorthSeries, getAssetPriceSeries, getCashFlowsByDate, getAssetDistributionFlows, getReturnSeries, computeTWR, computeXIRR, computeReturnStats, computeDrawdownAnalysis, type PortfolioScope } from '../../utils/performanceCalculations';
 import { buildPortfolioTree } from '../../utils/portfolioGroups';
+import { brokerCashOf } from '../../utils/brokerCashHistory';
 import { analyzePurchases, groupPurchasesByDay } from '../../utils/purchaseTiming';
 import ValueHistoryChart from './ValueHistoryChart';
 import PurchaseTimingPanel from './PurchaseTimingPanel';
@@ -33,7 +34,7 @@ function rangeFrom(range: RangeKey): string | undefined {
 
 const PerformanceView: React.FC = () => {
     // Scoped: respects the family/illiquid asset-scope toggles
-    const { scopedTransactions: transactions, priceHistory, portfolios, scopedBrokers: brokers, assetSettings, refreshHistory } = usePortfolio();
+    const { scopedTransactions: transactions, priceHistory, portfolios, scopedBrokers: brokers, assetSettings, refreshHistory, ynabConfig, ynabAccountMappings, brokerCashHistory, refreshBrokerCashHistory } = usePortfolio();
 
     // Scope: 'networth' | 'g:<parentId>' | 'p:<portfolioId>' | 'b:<brokerId>' | 'a:<ticker>'
     const [scope, setScope] = useState('networth');
@@ -42,6 +43,9 @@ const PerformanceView: React.FC = () => {
     const [assetView, setAssetView] = useState<'position' | 'unit'>('position');
     const [range, setRange] = useState<RangeKey>('1Y');
     const [includeLiquidity, setIncludeLiquidity] = useState(true);
+    // Chart in euro or as cumulative return. Until picked, only the scopes that
+    // include their cash open in euro: elsewhere a buy would read as a gain.
+    const [pickedChartMode, setPickedChartMode] = useState<'value' | 'return' | null>(null);
     const [returnMode, setReturnMode] = useState<'twr' | 'mwr' | 'xirr'>('twr');
     // Total return (coupons/dividends credited on pay date) vs price-only.
     const [includeDistributions, setIncludeDistributions] = useState(true);
@@ -54,6 +58,16 @@ const PerformanceView: React.FC = () => {
     // Historical ECB deposit facility rate, for the Sharpe that follows the
     // rates actually in force over the track record.
     const ecb = useEcbDepositRates();
+
+    // Read the brokers' past cash from YNAB when a linked one has none, or it is
+    // from another day. Once per visit: a failure must not retry in a loop.
+    useEffect(() => {
+        if (!ynabConfig?.apiKey) return;
+        const today = new Date().toISOString().slice(0, 10);
+        const stale = brokers.some(b => ynabAccountMappings[b.id] && brokerCashHistory[b.id]?.fetchedAt.slice(0, 10) !== today);
+        if (stale) void refreshBrokerCashHistory();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     const hasHistory = Object.keys(priceHistory).length > 0;
 
@@ -125,9 +139,13 @@ const PerformanceView: React.FC = () => {
     // Broker cash only — single source of truth for liquidity, matching the
     // Dashboard Net Worth card. Per-portfolio liquidity is rebalancing-only and
     // is not overlaid on the net-worth series.
-    const currentLiquidity = useMemo(() => {
-        return brokers.reduce((sum, b) => sum + (b.currentLiquidity || 0), 0);
-    }, [brokers]);
+    const scopeCash = useMemo(() => {
+        const inScope = scope === 'networth' ? brokers
+            : scope.startsWith('b:') ? brokers.filter(b => b.id === scope.slice(2)) : [];
+        return brokerCashOf(inScope, brokerCashHistory, ynabAccountMappings);
+    }, [scope, brokers, brokerCashHistory, ynabAccountMappings]);
+    const hasCash = scopeCash.some(c => c.current !== 0 || !!c.movements?.length);
+    const estimatedCash = scopeCash.filter(c => c.current !== 0 && !c.movements?.length).length;
 
     const tickersWithHistory = useMemo(
         () => new Set(Object.keys(priceHistory)),
@@ -156,13 +174,12 @@ const PerformanceView: React.FC = () => {
         return getPortfolioValueSeries(scopeTx, priceHistory, { portfolioId: scopeIds, from });
     }, [scope, isUnitPrice, scopeIds, from, scopeTx, priceHistory]);
 
-    // Chart series: net worth optionally overlays today's liquidity as a constant.
-    const series = useMemo(() => {
-        if (scope === 'networth' && includeLiquidity && currentLiquidity !== 0) {
-            return getNetWorthSeries(transactions, priceHistory, { from, liquidity: currentLiquidity });
-        }
-        return baseSeries;
-    }, [scope, includeLiquidity, currentLiquidity, baseSeries, transactions, priceHistory, from]);
+    // Value series: net worth and brokers optionally include their cash.
+    const series = useMemo(() => (
+        includeLiquidity && hasCash
+            ? getNetWorthSeries(scopeTx, priceHistory, { from, cash: scopeCash })
+            : baseSeries
+    ), [includeLiquidity, hasCash, scopeCash, baseSeries, scopeTx, priceHistory, from]);
 
     const assetHistory = isAssetScope ? priceHistory[scope.slice(2).toUpperCase()] : undefined;
     const assetSource = isAssetScope
@@ -239,6 +256,9 @@ const PerformanceView: React.FC = () => {
                 : new Map<string, number>())
             : getCashFlowsByDate(scopeTx, scopeIds, { includeDistributions })
     ), [scope, scopeIds, isUnitPrice, transactions, scopeTx, includeDistributions]);
+
+    const chartMode = isUnitPrice ? 'value' : pickedChartMode ?? (scope === 'networth' ? 'value' : 'return');
+    const returnSeries = useMemo(() => getReturnSeries(baseSeries, cashFlows), [baseSeries, cashFlows]);
 
     const returnStats = useMemo(
         () => computeReturnStats(baseSeries, cashFlows, { riskFreePct: riskFreeRate, riskFreeSeries: ecb.rates }),
@@ -381,7 +401,7 @@ const PerformanceView: React.FC = () => {
                     <AssetScopeToggles />
                 </div>
                 <button
-                    onClick={() => refreshHistory()}
+                    onClick={() => { void refreshHistory(); void refreshBrokerCashHistory(); }}
                     style={{
                         padding: '0.4rem 0.9rem', background: 'var(--bg-card)',
                         border: '1px solid var(--color-primary)', color: 'var(--color-primary)',
@@ -473,15 +493,39 @@ const PerformanceView: React.FC = () => {
                     </div>
                 )}
 
-                {scope === 'networth' && (
+                {!isUnitPrice && (
+                    <div style={{ display: 'flex', gap: '0.25rem' }}>
+                        {([
+                            ['value', 'Value', 'Euro value over time: without its cash, a scope goes up when you buy and down when you sell'],
+                            ['return', 'Return', 'Cumulative time-weighted return: only gains and losses move it, buys and sells do not'],
+                        ] as const).map(([key, label, title]) => (
+                            <button
+                                key={key}
+                                onClick={() => setPickedChartMode(key)}
+                                title={title}
+                                style={{
+                                    padding: '0.4rem 0.8rem',
+                                    background: chartMode === key ? 'var(--color-primary)' : 'var(--bg-card)',
+                                    color: chartMode === key ? 'white' : 'var(--text-secondary)',
+                                    border: '1px solid var(--border-color)',
+                                    borderRadius: 'var(--radius-md)', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem'
+                                }}
+                            >
+                                {label}
+                            </button>
+                        ))}
+                    </div>
+                )}
+
+                {hasCash && (
                     <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-secondary)', fontSize: '0.85rem', cursor: 'pointer' }}>
                         <input
                             type="checkbox"
                             checked={includeLiquidity}
                             onChange={e => setIncludeLiquidity(e.target.checked)}
                         />
-                        <span title="Anchored to today's broker cash; moves back in time with uninvested sale proceeds, so a sell followed by a re-buy doesn't show as a crash">
-                            Include liquidity (anchored to today)
+                        <span title="Brokers linked to YNAB use their real balance of each day. For the others only today's cash is known: it is carried back, together with uninvested sale proceeds, so a buy paid with older cash still shows as a rise">
+                            Include liquidity{estimatedCash > 0 ? ` (${estimatedCash} broker${estimatedCash > 1 ? 's' : ''} estimated)` : ''}
                         </span>
                     </label>
                 )}
@@ -764,7 +808,7 @@ const PerformanceView: React.FC = () => {
                 </div>
             ) : (
                 <div style={{ background: 'var(--bg-card)', borderRadius: 'var(--radius-md)', padding: '1rem' }}>
-                    <ValueHistoryChart name={scopeLabel} series={series} height={420} digits={isUnitPrice ? 2 : 0} purchases={showPurchases ? purchaseDays : undefined} />
+                    <ValueHistoryChart name={scopeLabel} series={chartMode === 'return' ? returnSeries : series} unit={chartMode === 'return' ? 'pct' : 'eur'} height={420} digits={isUnitPrice ? 2 : chartMode === 'return' ? 1 : 0} purchases={showPurchases ? purchaseDays : undefined} />
                     {showPurchases && purchases.length > 0 && <PurchaseTimingPanel purchases={purchases} assetLabel={assetLabel} />}
                 </div>
             )}

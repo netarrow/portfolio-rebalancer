@@ -15,6 +15,7 @@ import AssetClassTotalsCard from '../Home/AssetClassTotalsCard';
 import { PerformanceCard } from '../Home/HomeIndicators';
 import ValueHistoryChart from '../Performance/ValueHistoryChart';
 import RiskMetricsRow from '../Performance/RiskMetrics';
+import { brokerCashOf } from '../../utils/brokerCashHistory';
 import {
     getPortfolioValueSeries, getNetWorthSeries, getCashFlowsByDate, computeReturnStats, computeTWR, computeXIRR, type RatePoint,
 } from '../../utils/performanceCalculations';
@@ -607,6 +608,7 @@ const AllocationCharts: React.FC = () => {
         scopedTransactions, scopedBrokers, scopedAssets, scopedSummary, portfolios: allPortfolios,
         // Virtual bonds included, as in scopedAssets.
         effectiveAssetSettings: assetSettings, marketData, goals, priceHistory,
+        brokerCashHistory, ynabAccountMappings,
     } = usePortfolio();
 
     // On top of that, the portfolio chips. Everything below reads the narrowed
@@ -668,6 +670,13 @@ const AllocationCharts: React.FC = () => {
     }, [transactions, priceHistory]);
 
     const liquidity = useMemo(() => brokers.reduce((sum, b) => sum + (b.currentLiquidity || 0), 0), [brokers]);
+    // With only some portfolios in, a broker counts just the cash earmarked to
+    // them, and that split has no past: only today's figure is used.
+    const cash = useMemo(
+        () => isPortfolioFiltered ? undefined : brokerCashOf(brokers, brokerCashHistory, ynabAccountMappings),
+        [isPortfolioFiltered, brokers, brokerCashHistory, ynabAccountMappings]
+    );
+    const hasCash = liquidity !== 0 || !!cash?.some(c => c.movements?.length);
     const [historyWithCash, setHistoryWithCash] = useState(true);
 
     // Same window for the chart and for the risk metrics under it (annualized
@@ -678,13 +687,13 @@ const AllocationCharts: React.FC = () => {
         const from = riskRangeFrom(riskRange);
         const series = getPortfolioValueSeries(transactions, priceHistory, { from });
         return {
-            historySeries: historyWithCash && liquidity !== 0
-                ? getNetWorthSeries(transactions, priceHistory, { from, liquidity })
+            historySeries: historyWithCash && hasCash
+                ? getNetWorthSeries(transactions, priceHistory, { from, liquidity, cash })
                 : series,
             historyTwr: computeTWR(series, flows),
             netWorthRiskMetrics: computeReturnStats(series, flows, { riskFreePct: riskFreeRate, riskFreeSeries: ecbRates }),
         };
-    }, [transactions, priceHistory, riskRange, riskFreeRate, ecbRates, flows, liquidity, historyWithCash]);
+    }, [transactions, priceHistory, riskRange, riskFreeRate, ecbRates, flows, liquidity, cash, hasCash, historyWithCash]);
 
     // Held or once held, but valued at the last transaction price for lack of history.
     const missingHistoryCount = useMemo(() => new Set(
@@ -1143,6 +1152,7 @@ const AllocationCharts: React.FC = () => {
                             priceHistory={priceHistory}
                             summary={summary}
                             liquidity={liquidity}
+                            cash={cash}
                             xirr={xirr}
                             now={now}
                             cashSub={`${countedValue > 0 ? ((liquidity / countedValue) * 100).toFixed(0) : 0}% of the total`}
@@ -1152,8 +1162,8 @@ const AllocationCharts: React.FC = () => {
                             <div className="home-card-head stats-history-head">
                                 <h3>Value history</h3>
                                 <div className="home-actotals-tools">
-                                    {liquidity !== 0 && (
-                                        <label className="home-actotals-toggle" title="Anchored to today's broker cash; moves back in time with uninvested sale proceeds">
+                                    {hasCash && (
+                                        <label className="home-actotals-toggle" title="Real past balance for the brokers linked to YNAB; today's cash carried back for the others">
                                             <input type="checkbox" checked={historyWithCash} onChange={e => setHistoryWithCash(e.target.checked)} />
                                             Include cash
                                         </label>

@@ -371,6 +371,14 @@ export interface YnabAccountMapping {
 // id in a different budget is a different account and maps independently.
 export type YnabAccountMappings = Record<string, YnabAccountMapping>;
 
+// brokerId -> every movement of its linked YNAB account, from which the past
+// balances are rebuilt. Local-only cache, read again from YNAB.
+export type BrokerCashHistory = Record<string, {
+  account: string; // mappingKey of the account the movements were read from
+  movements: Array<[string, number]>; // ['YYYY-MM-DD', EUR], ascending
+  fetchedAt: string;
+}>;
+
 // How the off-budget (tracking) accounts of the primary budget are meant to be
 // split: from one account per broker to one per purpose — a YNAB goal, a
 // portfolio (parent and children merged), a broker's own cash. Read by the

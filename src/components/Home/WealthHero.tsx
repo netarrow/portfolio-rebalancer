@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import type { PortfolioSummary, PriceHistoryMap, Transaction } from '../../types';
+import type { BrokerCash } from '../../utils/brokerCashHistory';
 import { getNetWorthSeries, type ValuePoint } from '../../utils/performanceCalculations';
 import './Home.css';
 
@@ -58,6 +59,8 @@ interface Props {
     /** Money-weighted annual return since the start. */
     xirr: number | null;
     now: Date;
+    /** Cash per broker, for the past balances; without it only today's cash is known. */
+    cash?: BrokerCash[];
     cashSub?: string;
     cashAccent?: boolean;
     /** Shows the 12-month sparkline, opening the full history on click. */
@@ -67,15 +70,15 @@ interface Props {
 }
 
 /** Total value, how it changed over 1M/YTD/1Y, and the headline KPIs. Shared by Home and Stats. */
-const WealthHero: React.FC<Props> = ({ label, transactions, priceHistory, summary, liquidity, xirr, now, cashSub, cashAccent, onOpenHistory, children }) => {
+const WealthHero: React.FC<Props> = ({ label, transactions, priceHistory, summary, liquidity, xirr, now, cash, cashSub, cashAccent, onOpenHistory, children }) => {
     const netWorth = summary.totalValue + liquidity;
     const unrealized = summary.totalValue - summary.totalCost;
     const unrealizedPct = summary.totalCost > 0 ? (unrealized / summary.totalCost) * 100 : 0;
 
     const yearAgo = isoDay(new Date(now.getTime() - 365 * DAY));
     const nwSeries = useMemo(
-        () => getNetWorthSeries(transactions, priceHistory, { from: yearAgo, liquidity }),
-        [transactions, priceHistory, yearAgo, liquidity],
+        () => getNetWorthSeries(transactions, priceHistory, { from: yearAgo, liquidity, cash }),
+        [transactions, priceHistory, yearAgo, liquidity, cash],
     );
     const lastNw = nwSeries[nwSeries.length - 1]?.value ?? netWorth;
     const changeSince = (date: string) => {

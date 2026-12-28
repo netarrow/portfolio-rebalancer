@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import { isVirtualBondTicker } from '../../types';
 import { aggregateMacroValues } from '../../utils/macroAggregation';
+import { brokerCashOf } from '../../utils/brokerCashHistory';
 import {
     computeXIRR, getCashFlowsByDate, getPortfolioValueSeries,
 } from '../../utils/performanceCalculations';
@@ -48,6 +49,7 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
     const {
         transactions, scopedTransactions, scopedBrokers, scopedSummary, scopedAssets, priceHistory, portfolios, goals,
         goalModeTargets, goalFlowPortfolioStates, effectiveAssetSettings, marketData, ynabGoals, pacPlans, pacExecutions,
+        brokerCashHistory, ynabAccountMappings,
     } = usePortfolio();
     const [now] = useState(() => new Date());
     const { todos, detected, tracking, writebackInUse, priceTickers } = useOperationsTodos(now);
@@ -55,6 +57,7 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
 
     // ── Wealth ──
     const liquidity = scopedBrokers.reduce((s, b) => s + (b.currentLiquidity || 0), 0);
+    const cash = useMemo(() => brokerCashOf(scopedBrokers, brokerCashHistory, ynabAccountMappings), [scopedBrokers, brokerCashHistory, ynabAccountMappings]);
     const netWorth = scopedSummary.totalValue + liquidity;
 
     // Returns on the invested part, flows removed (the Performance figures).
@@ -136,6 +139,7 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
                 priceHistory={priceHistory}
                 summary={scopedSummary}
                 liquidity={liquidity}
+                cash={cash}
                 xirr={xirr}
                 now={now}
                 cashSub={freeCash >= 1 ? `${eur(freeCash)} ready to invest` : 'nothing idle'}

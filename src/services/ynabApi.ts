@@ -112,6 +112,30 @@ export async function listAccounts(
     }
 }
 
+// Every movement of an account, starting balance included: ['YYYY-MM-DD', amount]
+// ascending. They add up to the account's working balance.
+export async function listAccountMovements(
+    apiKey: string,
+    budgetId: string,
+    accountId: string,
+): Promise<YnabApiResult<Array<[string, number]>>> {
+    try {
+        const response = await axios.get(
+            `${YNAB_BASE}/budgets/${encodeURIComponent(budgetId)}/accounts/${encodeURIComponent(accountId)}/transactions`,
+            { headers: { Authorization: `Bearer ${apiKey}` } },
+        );
+        const raw: Array<{ date?: unknown; amount?: unknown; deleted?: boolean }> = response.data?.data?.transactions ?? [];
+        const movements: Array<[string, number]> = [];
+        for (const t of raw) {
+            if (t.deleted || typeof t.date !== 'string' || typeof t.amount !== 'number' || t.amount === 0) continue;
+            movements.push([t.date.slice(0, 10), t.amount / 1000]);
+        }
+        return { success: true, data: movements.sort((a, b) => a[0].localeCompare(b[0])) };
+    } catch (e) {
+        return { success: false, error: mapError(e) };
+    }
+}
+
 // Accounts of several budgets at once, one request each, keyed by budget id.
 // Failures are per budget: an unreachable budget must not hide the accounts of
 // the others, so its entry carries the error instead of rejecting the whole call.

@@ -11,6 +11,8 @@ interface Props {
     height: number;
     /** Decimals on the value axis. */
     digits?: number;
+    /** What the values are: euro (default) or a cumulative return in %. */
+    unit?: 'eur' | 'pct';
     /** Days with buys, marked on the line and coloured by timing. */
     purchases?: PurchaseDay[];
 }
@@ -29,8 +31,9 @@ function indexAt(series: ValuePoint[], date: string): number {
 const fmtEur = (v: number, digits: number) => `€${v.toLocaleString(undefined, { maximumFractionDigits: digits })}`;
 const fmtDate = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
-/** Euro value over time as an area chart. Shared by Performance and Stats. */
-const ValueHistoryChart: React.FC<Props> = ({ name, series, height, digits = 0, purchases = [] }) => {
+/** Value (or return) over time as an area chart. Shared by Performance and Stats. */
+const ValueHistoryChart: React.FC<Props> = ({ name, series, height, digits = 0, unit = 'eur', purchases = [] }) => {
+    const fmtValue = (v: number, d: number) => (unit === 'pct' ? `${v > 0 ? '+' : ''}${v.toFixed(d)}%` : fmtEur(v, d));
     const points = series.map(p => ({ x: p.date, y: Math.round(p.value * 100) / 100 }));
     const marks = series.length > 0 ? purchases.map(day => ({ day, index: indexAt(series, day.date) })) : [];
     const tiers = PURCHASE_TIERS.filter(tier => marks.some(m => m.day.tier === tier));
@@ -111,7 +114,7 @@ const ValueHistoryChart: React.FC<Props> = ({ name, series, height, digits = 0, 
         },
         yaxis: {
             labels: {
-                formatter: (val: number) => fmtEur(val, digits),
+                formatter: (val: number) => fmtValue(val, digits),
                 style: { colors: '#9ca3af' }
             }
         },
@@ -121,12 +124,12 @@ const ValueHistoryChart: React.FC<Props> = ({ name, series, height, digits = 0, 
             intersect: false,
             x: { format: 'dd MMM yyyy' },
             // Called for the marker series too, which are null between buys.
-            y: { formatter: (val: number | null) => (val === null ? '' : fmtEur(val, 2)) },
+            y: { formatter: (val: number | null) => (val === null ? '' : fmtValue(val, 2)) },
             ...(hasMarks && {
                 custom: ({ dataPointIndex }: { dataPointIndex: number }) => {
                     const point = points[dataPointIndex];
                     if (!point) return '';
-                    return `<div style="padding:8px 10px;font-size:12px"><div>${fmtDate(point.x)}</div><b>${fmtEur(point.y, 2)}</b>${tooltipRows[dataPointIndex]}</div>`;
+                    return `<div style="padding:8px 10px;font-size:12px"><div>${fmtDate(point.x)}</div><b>${fmtValue(point.y, 2)}</b>${tooltipRows[dataPointIndex]}</div>`;
                 }
             })
         }
@@ -136,7 +139,7 @@ const ValueHistoryChart: React.FC<Props> = ({ name, series, height, digits = 0, 
 
     // Remounted when the plotted data changes: the wrapper compares options
     // without their functions, so the tooltip would keep describing old points.
-    const key = [name, points.length, points[0]?.x, points[points.length - 1]?.x, points[points.length - 1]?.y,
+    const key = [name, unit, points.length, points[0]?.x, points[points.length - 1]?.x, points[points.length - 1]?.y,
         ...marks.map(m => `${m.index}:${m.day.tier}:${Math.round(m.day.cost)}`)].join('|');
 
     return <Chart key={key} options={chartOptions} series={chartSeries} type={hasMarks ? 'line' : 'area'} height={height} />;

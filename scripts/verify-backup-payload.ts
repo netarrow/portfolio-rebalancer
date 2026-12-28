@@ -124,6 +124,7 @@ console.log('coverage of the persisted states');
 const LOCAL_ONLY = new Set([
     'portfolio_targets_v2',               // legacy, migrated away
     'portfolio_price_history',            // own JSON export, MBs
+    'portfolio_broker_cash_history',      // cache, read again from YNAB
     'portfolio_azure_config',             // credential
     'portfolio_premium_price_key',        // credential
     'portfolio_ynab_config',              // API key (goals-group fields travel separately)

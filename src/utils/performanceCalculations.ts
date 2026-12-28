@@ -1,6 +1,7 @@
 import type { Transaction, PriceHistoryMap, TickerPriceHistory } from '../types';
 import { CASH_TICKER_PREFIX, isIncomeDirection } from '../types';
 import { priceAt } from './priceHistory';
+import { cashTimeline, type BrokerCash } from './brokerCashHistory';
 
 // Builds value-over-time series for assets, portfolios and net worth by
 // combining the transaction log (holdings by date) with the local price
@@ -447,6 +448,23 @@ export function computeDrawdownAnalysis(
     };
 }
 
+/**
+ * Cumulative time-weighted return (%) by date, 0 on the first one: the curve
+ * whose last point is computeTWR. Buys and sells don't move it, only gains and
+ * losses do.
+ */
+export function getReturnSeries(series: ValuePoint[], cashFlows: Map<string, number>): ValuePoint[] {
+    if (series.length === 0) return [];
+    const { factors, dates } = computeFlowAdjustedFactors(series, cashFlows);
+    const out: ValuePoint[] = [{ date: series[0].date, value: 0 }];
+    let index = 1;
+    factors.forEach((f, i) => {
+        index *= f;
+        out.push({ date: dates[i], value: (index - 1) * 100 });
+    });
+    return out;
+}
+
 /** One step of a rate history: `ratePct` (%/yr) applies from `date` until the next point. */
 export interface RatePoint {
     date: string;
@@ -674,14 +692,43 @@ export function getUninvestedProceedsTimeline(
  * broker cash and varied backwards using the uninvested-proceeds timeline:
  * right after a sell the proceeds stay in the series as cash instead of
  * vanishing until the next buy.
+ *
+ * With `cash`, brokers whose movements are known (linked to YNAB) use their
+ * real balance of each day instead, so a buy only turns cash into securities;
+ * the others keep the estimate above. `liquidity` is then ignored.
  */
 export function getNetWorthSeries(
     transactions: Transaction[],
     priceHistory: PriceHistoryMap,
-    opts: { from?: string; to?: string; liquidity?: number } = {}
+    opts: { from?: string; to?: string; liquidity?: number; cash?: BrokerCash[] } = {}
 ): ValuePoint[] {
     const base = getPortfolioValueSeries(transactions, priceHistory, { from: opts.from, to: opts.to });
-    const liquidity = opts.liquidity ?? 0;
+    if (opts.cash) {
+        const today = new Date().toISOString().slice(0, 10);
+        const known = opts.cash.flatMap(c => {
+            const timeline = cashTimeline(c, transactions, today);
+            return timeline ? [{ brokerId: c.brokerId, current: c.current, timeline }] : [];
+        });
+        const knownIds = new Set(known.map(k => k.brokerId));
+        const estimated = overlayLiquidity(
+            base,
+            transactions.filter(t => !t.brokerId || !knownIds.has(t.brokerId)),
+            opts.cash.reduce((s, c) => s + (knownIds.has(c.brokerId) ? 0 : c.current), 0),
+        );
+        return estimated.map((p, i) => ({
+            date: p.date,
+            value: known.reduce((sum, k) => {
+                // The last point is today's net worth, whatever day prices stop at.
+                if (i === estimated.length - 1 && opts.to === undefined) return sum + k.current;
+                // Before the first movement the balance is unknown: the opening one is kept.
+                return sum + (p.date < k.timeline[0][0] ? k.timeline[0][1] : valueAtOrBefore(k.timeline, p.date));
+            }, p.value),
+        }));
+    }
+    return overlayLiquidity(base, transactions, opts.liquidity ?? 0);
+}
+
+function overlayLiquidity(base: ValuePoint[], transactions: Transaction[], liquidity: number): ValuePoint[] {
     if (liquidity === 0) return base;
     const proceeds = getUninvestedProceedsTimeline(transactions);
     const bucketEnd = proceeds.length > 0 ? proceeds[proceeds.length - 1][1] : 0;
