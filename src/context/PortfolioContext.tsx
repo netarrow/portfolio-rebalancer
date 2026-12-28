@@ -18,6 +18,7 @@ import type { PortfolioInstalment } from '../utils/pacPortfolio';
 import { fetchAssetHistory } from '../services/marketData';
 import { listBudgets as ynabListBudgets, getCurrentMonthCategories as ynabGetCategories, getAverageBudgetedByCategory as ynabGetAverages, listCategoryGroups as ynabListGroups, getGoalCategories as ynabGetGoalCategories, getMonthlyBudgetSnapshots as ynabGetMonthlySnapshots, listAccounts as ynabListAccounts, listAccountsByBudget as ynabListAccountsByBudget, listAccountMovements as ynabListAccountMovements, rollingMonthsIso, milliunitsToEur, createTransactions as ynabCreateTransactions, deleteTransaction as ynabDeleteTransaction, createTrackingAccount as ynabCreateTrackingAccount, updateTransaction as ynabUpdateTransaction, updateCategory as ynabUpdateCategory } from '../services/ynabApi';
 import type { YnabBudgetSummary, YnabAccountSummary } from '../services/ynabApi';
+import { brokerCashSources as buildBrokerCashSources, type BrokerCashSources } from '../utils/brokerCashHistory';
 import { assignYnabAccountMapping, groupMappingsByBudget, mappingKey, normalizeYnabAccountMappings } from '../utils/ynabAccountMappings';
 import { computeBrokerAccrual, isRemunerationActive, todayIso as currentIsoDate } from '../utils/brokerRemuneration';
 import { getExcludedBrokerIds, hasScopeFlags } from '../utils/assetScope';
@@ -102,6 +103,8 @@ interface PortfolioContextType {
     // Past cash movements of the brokers linked to a YNAB account (local-only cache)
     brokerCashHistory: BrokerCashHistory;
     refreshBrokerCashHistory: () => Promise<void>;
+    // The same, as the value charts count it
+    brokerCashSources: BrokerCashSources;
     importPriceHistory: (history: PriceHistoryMap, mode: 'merge' | 'replace') => boolean;
     // Private-tier "Update Price" unlock key (local-only, never synced to Azure).
     privateTierKey: string;
@@ -3829,6 +3832,14 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
     };
 
+    const brokerCashSources = useMemo(() => buildBrokerCashSources({
+        history: brokerCashHistory,
+        mappings: normalizeYnabAccountMappings(ynabAccountMappings, ynabConfig?.budgetId),
+        tracking: ynabTrackingConfig,
+        writeLog: ynabWriteLog,
+        budgetId: ynabConfig?.budgetId,
+    }), [brokerCashHistory, ynabAccountMappings, ynabTrackingConfig, ynabWriteLog, ynabConfig?.budgetId]);
+
     // A broker that can't be read keeps the movements it had.
     const refreshBrokerCashHistory = async () => {
         const apiKey = ynabConfig?.apiKey;
@@ -3840,13 +3851,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await Promise.all(mappings.map(async ([brokerId, m]) => {
             const found = accounts.get(m.budgetId)?.data?.find(a => a.id === m.accountId);
             if (!found) return;
-            const account = mappingKey(m);
-            if (!found.onBudget) {
-                read[brokerId] = { account, onBudget: false, movements: [], fetchedAt };
-                return;
-            }
             const res = await ynabListAccountMovements(apiKey, m.budgetId, m.accountId);
-            if (res.success && res.data) read[brokerId] = { account, onBudget: true, movements: res.data, fetchedAt };
+            if (res.success && res.data) read[brokerId] = { account: mappingKey(m), onBudget: found.onBudget, movements: res.data, fetchedAt };
             else console.warn(`Broker cash history not read from YNAB: ${res.error}`);
         }));
         if (Object.keys(read).length > 0) setBrokerCashHistory(prev => ({ ...prev, ...read }));
@@ -4417,6 +4423,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         priceHistory,
         refreshHistory,
         brokerCashHistory,
+        brokerCashSources,
         refreshBrokerCashHistory,
         importPriceHistory,
         privateTierKey,

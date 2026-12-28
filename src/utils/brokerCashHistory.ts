@@ -1,4 +1,4 @@
-import type { Broker, BrokerCashHistory, Transaction, YnabAccountMappings } from '../types';
+import type { Broker, BrokerCashHistory, Transaction, YnabAccountMappings, YnabTrackingConfig, YnabWriteLogEntry } from '../types';
 import { CASH_TICKER_PREFIX, isVirtualBondTicker } from '../types';
 import { mappingKey } from './ynabAccountMappings';
 
@@ -101,25 +101,76 @@ export function cashTimeline(cash: BrokerCash, transactions: Transaction[], toda
     return timeline;
 }
 
+/** What the charts make of the account a broker is linked to. */
+export interface BrokerCashSource {
+    /** False for a capex goal's account: that money is not the broker's cash. */
+    counted: boolean;
+    /** Its cash movements; absent when not read, or when they are not only cash. */
+    movements?: Array<[string, number]>;
+}
+export type BrokerCashSources = Record<string, BrokerCashSource>;
+
+/** Everything up to `date` as one opening balance. */
+function openingAt(movements: Array<[string, number]>, date: string): Array<[string, number]> {
+    const before = movements.filter(([d]) => d <= date);
+    if (before.length === 0) return movements;
+    return [[date, before.reduce((s, [, amount]) => s + amount, 0)], ...movements.filter(([d]) => d > date)];
+}
+
+/**
+ * Which linked accounts count as cash, and with which past.
+ *
+ * An on-budget account always counts. An off-budget one counts too, unless the
+ * off-budget map uses it for a goal. Off budget the same account may also hold
+ * securities, whose movements are not cash: a portfolio's account, or the
+ * broker's own one until its migration moves them out. Those count with
+ * today's cash only; after a migration, with the movements since.
+ */
+export function brokerCashSources(input: {
+    history: BrokerCashHistory;
+    mappings: YnabAccountMappings;
+    tracking: YnabTrackingConfig;
+    writeLog: YnabWriteLogEntry[];
+    /** The budget the off-budget map belongs to. */
+    budgetId?: string;
+}): BrokerCashSources {
+    const { history, mappings, tracking, writeLog, budgetId } = input;
+    const usedAs = (accountId: string, kind: string) =>
+        Object.entries(tracking.destinationAccounts).some(([key, id]) => id === accountId && key.startsWith(kind));
+    const out: BrokerCashSources = {};
+    for (const [brokerId, mapping] of Object.entries(mappings)) {
+        const stored = history[brokerId];
+        // Read from an account the broker is no longer linked to: not its history.
+        const read = stored && stored.account === mappingKey(mapping) ? stored : undefined;
+        const all: BrokerCashSource = { counted: true, ...(read ? { movements: read.movements } : {}) };
+        if (read?.onBudget || mapping.budgetId !== budgetId) { out[brokerId] = all; continue; }
+        const { accountId } = mapping;
+        if (usedAs(accountId, 'goal:')) out[brokerId] = { counted: false };
+        else if (usedAs(accountId, 'portfolio:')) out[brokerId] = { counted: true };
+        else if (Object.values(tracking.brokerSources).includes(accountId)) {
+            const migrated = writeLog
+                .filter(e => e.kind === 'migration' && e.budgetId === budgetId && e.status === 'applied'
+                    && e.transactions.some(t => t.accountId === accountId || t.transferAccountId === accountId))
+                .map(e => e.date).sort().pop();
+            out[brokerId] = { counted: true, ...(read && migrated ? { movements: openingAt(read.movements, migrated) } : {}) };
+        } else out[brokerId] = all;
+    }
+    return out;
+}
+
 /**
  * The brokers' cash as the value charts count it: once brokers are linked to
- * YNAB, only the cash of on-budget accounts. A tracking account may hold the
- * securities too, and a broker linked to nothing has no past to show.
- * Without any link the app's own figures are all there is, so they all count;
- * so does a linked broker's until its account has been read.
+ * YNAB, that of the linked accounts that count (see brokerCashSources).
+ * Without any link the app's own figures are all there is, so they all count.
  *
  * `brokers` are the ones in scope: the family/person/illiquid chips drop a
  * broker's cash together with its trades.
  */
-export function brokerCashOf(brokers: Broker[], history: BrokerCashHistory, mappings: YnabAccountMappings): BrokerCash[] {
-    const usesYnab = Object.keys(mappings).length > 0;
+export function brokerCashOf(brokers: Broker[], sources: BrokerCashSources): BrokerCash[] {
+    const usesYnab = Object.keys(sources).length > 0;
     return brokers.flatMap((b): BrokerCash[] => {
-        const mapping = mappings[b.id];
-        if (usesYnab && !mapping) return [];
-        const cash = { brokerId: b.id, current: b.currentLiquidity || 0 };
-        const stored = history[b.id];
-        // Read from an account the broker is no longer linked to: not its history.
-        if (!stored || !mapping || stored.account !== mappingKey(mapping)) return [cash];
-        return stored.onBudget ? [{ ...cash, movements: stored.movements }] : [];
+        const source = sources[b.id];
+        if (usesYnab && !source?.counted) return [];
+        return [{ brokerId: b.id, current: b.currentLiquidity || 0, ...(source?.movements ? { movements: source.movements } : {}) }];
     });
 }

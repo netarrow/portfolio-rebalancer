@@ -375,7 +375,7 @@ export type YnabAccountMappings = Record<string, YnabAccountMapping>;
 // balances are rebuilt. Local-only cache, read again from YNAB.
 export type BrokerCashHistory = Record<string, {
   account: string; // mappingKey of the account the movements were read from
-  onBudget: boolean; // a tracking account's movements are not read: its cash is not counted
+  onBudget: boolean;
   movements: Array<[string, number]>; // ['YYYY-MM-DD', EUR], ascending
   fetchedAt: string;
 }>;

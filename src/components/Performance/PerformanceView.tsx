@@ -34,7 +34,7 @@ function rangeFrom(range: RangeKey): string | undefined {
 
 const PerformanceView: React.FC = () => {
     // Scoped: respects the family/illiquid asset-scope toggles
-    const { scopedTransactions: transactions, priceHistory, portfolios, scopedBrokers: brokers, assetSettings, refreshHistory, ynabConfig, ynabAccountMappings, brokerCashHistory, refreshBrokerCashHistory } = usePortfolio();
+    const { scopedTransactions: transactions, priceHistory, portfolios, scopedBrokers: brokers, assetSettings, refreshHistory, ynabConfig, ynabAccountMappings, brokerCashHistory, brokerCashSources, refreshBrokerCashHistory } = usePortfolio();
 
     // Scope: 'networth' | 'g:<parentId>' | 'p:<portfolioId>' | 'b:<brokerId>' | 'a:<ticker>'
     const [scope, setScope] = useState('networth');
@@ -142,10 +142,10 @@ const PerformanceView: React.FC = () => {
     const { scopeCash, uncountedCash } = useMemo(() => {
         const inScope = scope === 'networth' ? brokers
             : scope.startsWith('b:') ? brokers.filter(b => b.id === scope.slice(2)) : [];
-        const scopeCash = brokerCashOf(inScope, brokerCashHistory, ynabAccountMappings);
+        const scopeCash = brokerCashOf(inScope, brokerCashSources);
         const counted = scopeCash.reduce((s, c) => s + c.current, 0);
         return { scopeCash, uncountedCash: inScope.reduce((s, b) => s + (b.currentLiquidity || 0), 0) - counted };
-    }, [scope, brokers, brokerCashHistory, ynabAccountMappings]);
+    }, [scope, brokers, brokerCashSources]);
     const hasCash = scopeCash.some(c => c.current !== 0 || !!c.movements?.length);
     const estimatedCash = scopeCash.filter(c => c.current !== 0 && !c.movements?.length).length;
 
@@ -526,9 +526,9 @@ const PerformanceView: React.FC = () => {
                             checked={includeLiquidity}
                             onChange={e => setIncludeLiquidity(e.target.checked)}
                         />
-                        <span title="Cash of the brokers linked to an on-budget YNAB account, with its real balance of each day. Tracking accounts and brokers not linked are left out. Estimated = not read from YNAB: today's cash carried back">
+                        <span title="Cash of the brokers linked to a YNAB account, with its real balance of each day. Accounts of a capex goal and brokers not linked are left out. Estimated = today's cash carried back: the account has not been read, or holds securities too">
                             Include liquidity{estimatedCash > 0 ? ` (${estimatedCash} broker${estimatedCash > 1 ? 's' : ''} estimated)` : ''}
-                            {Math.abs(uncountedCash) >= 1 ? ` · ${fmtEur(uncountedCash)} not on budget left out` : ''}
+                            {Math.abs(uncountedCash) >= 1 ? ` · ${fmtEur(uncountedCash)} left out (goal or not linked)` : ''}
                         </span>
                     </label>
                 )}

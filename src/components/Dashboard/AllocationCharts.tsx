@@ -608,7 +608,7 @@ const AllocationCharts: React.FC = () => {
         scopedTransactions, scopedBrokers, scopedAssets, scopedSummary, portfolios: allPortfolios,
         // Virtual bonds included, as in scopedAssets.
         effectiveAssetSettings: assetSettings, marketData, goals, priceHistory,
-        brokerCashHistory, ynabAccountMappings,
+        brokerCashSources,
     } = usePortfolio();
 
     // On top of that, the portfolio chips. Everything below reads the narrowed
@@ -673,9 +673,9 @@ const AllocationCharts: React.FC = () => {
     // With only some portfolios in, a broker counts just the cash earmarked to
     // them, and that split has no past: today's figure is carried back.
     const cash = useMemo(
-        () => brokerCashOf(brokers, brokerCashHistory, ynabAccountMappings)
+        () => brokerCashOf(brokers, brokerCashSources)
             .map(c => isPortfolioFiltered ? { brokerId: c.brokerId, current: c.current } : c),
-        [isPortfolioFiltered, brokers, brokerCashHistory, ynabAccountMappings]
+        [isPortfolioFiltered, brokers, brokerCashSources]
     );
     const hasCash = cash.some(c => c.current !== 0 || !!c.movements?.length);
     const [historyWithCash, setHistoryWithCash] = useState(true);
@@ -1164,7 +1164,7 @@ const AllocationCharts: React.FC = () => {
                                 <h3>Value history</h3>
                                 <div className="home-actotals-tools">
                                     {hasCash && (
-                                        <label className="home-actotals-toggle" title="Cash of the brokers linked to an on-budget YNAB account, with its real past balance; without YNAB, today's cash carried back">
+                                        <label className="home-actotals-toggle" title="Cash of the brokers linked to a YNAB account (capex goals' accounts left out), with its real past balance; without YNAB, today's cash carried back">
                                             <input type="checkbox" checked={historyWithCash} onChange={e => setHistoryWithCash(e.target.checked)} />
                                             Include cash
                                         </label>

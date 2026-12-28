@@ -1,11 +1,14 @@
 // Net worth with the brokers' real past cash (YNAB movements), and the return curve.
 // Run with: npx tsx scripts/verify-broker-cash-history.ts
-import type { Transaction, PriceHistoryMap } from '../src/types';
-import { brokerCashOf, cashTimeline, type BrokerCash } from '../src/utils/brokerCashHistory';
+import type { BrokerCashHistory, PriceHistoryMap, Transaction, YnabTrackingConfig, YnabWriteLogEntry } from '../src/types';
+import { brokerCashOf, brokerCashSources, cashTimeline, type BrokerCash } from '../src/utils/brokerCashHistory';
 import { getExcludedBrokerIds } from '../src/utils/assetScope';
 import { computeTWR, getCashFlowsByDate, getNetWorthSeries, getPortfolioValueSeries, getReturnSeries } from '../src/utils/performanceCalculations';
 
 let failures = 0;
+const none: YnabTrackingConfig = { brokerSources: {}, destinationAccounts: {} };
+const sourcesOf = (history: BrokerCashHistory, links: Record<string, { budgetId: string; accountId: string }>, tracking = none, writeLog: YnabWriteLogEntry[] = []) =>
+    brokerCashSources({ history, mappings: links, tracking, writeLog, budgetId: 'x' });
 const check = (name: string, actual: unknown, expected: unknown) => {
     const ok = JSON.stringify(actual) === JSON.stringify(expected);
     if (!ok) failures++;
@@ -41,7 +44,7 @@ check('mixed brokers', values([old, ...other], [{ brokerId: 'b1', current: 5000,
 check('no movements at all = the previous estimate',
     getNetWorthSeries([old, ...other], prices, { cash: [{ brokerId: 'b1', current: 70 }, { brokerId: 'b2', current: 0 }] }), getNetWorthSeries([old, ...other], prices, { liquidity: 70 }));
 check('a history from another account is ignored',
-    brokerCashOf([{ id: 'b1', name: 'B', currentLiquidity: 5 }], { b1: { account: 'x:old', onBudget: true, movements: [opening], fetchedAt: '' } }, { b1: { budgetId: 'x', accountId: 'new' } }), [{ brokerId: 'b1', current: 5 }]);
+    brokerCashOf([{ id: 'b1', name: 'B', currentLiquidity: 5 }], sourcesOf({ b1: { account: 'x:old', onBudget: true, movements: [opening], fetchedAt: '' } }, { b1: { budgetId: 'x', accountId: 'new' } })), [{ brokerId: 'b1', current: 5 }]);
 
 // Which cash counts, and the scope chips.
 const people = [
@@ -56,16 +59,34 @@ const read = {
     b2: { account: 'x:b2', onBudget: true, movements: [[day(95), 500]] as Array<[string, number]>, fetchedAt: '' },
     b3: { account: 'x:b3', onBudget: false, movements: [], fetchedAt: '' },
 };
+const goalB3: YnabTrackingConfig = { brokerSources: {}, destinationAccounts: { 'goal:g1': 'b3' } };
 const chips = (excludedPersonIds: string[]) => {
     const out = getExcludedBrokerIds(people, { includeFamily: true, includeIlliquid: true, excludedPersonIds });
-    return brokerCashOf(people.filter(b => !out.has(b.id)), read, links).map(c => c.brokerId);
+    return brokerCashOf(people.filter(b => !out.has(b.id)), sourcesOf(read, links, goalB3)).map(c => c.brokerId);
 };
-check('only on-budget linked accounts count', chips([]), ['b1', 'b2']);
+check('a goal account and a broker not linked do not count', chips([]), ['b1', 'b2']);
 check('a person off: their cash is gone', chips(['luca']), ['b1']);
 check('the other person off', chips(['anna']), ['b2']);
-check('person off: line still flat on a buy', values([old, ...buys], brokerCashOf([people[0]], read, links)), [20000]);
-check('linked but not read yet: today\'s figure', brokerCashOf([people[1]], {}, links), [{ brokerId: 'b2', current: 500 }]);
-check('no link at all: every broker counts', brokerCashOf(people, {}, {}).length, 4);
+check('person off: line still flat on a buy', values([old, ...buys], brokerCashOf([people[0]], sourcesOf(read, links, goalB3))), [20000]);
+check('linked but not read yet: today\'s figure', brokerCashOf([people[1]], sourcesOf({}, links)), [{ brokerId: 'b2', current: 500 }]);
+
+// Off budget.
+const hist: Array<[string, number]> = [[day(95), 9000], [day(60), -900], [day(50), 900]];
+const off = (tracking: YnabTrackingConfig, log: YnabWriteLogEntry[] = []) =>
+    brokerCashOf([people[2]], sourcesOf({ b3: { account: 'x:b3', onBudget: false, movements: hist, fetchedAt: '' } }, links, tracking, log));
+const log = (status: string) => [{ kind: 'migration', budgetId: 'x', brokerId: 'b3', date: day(55), status, transactions: [{ accountId: 'b3' }] }] as unknown as YnabWriteLogEntry[];
+const own: YnabTrackingConfig = { brokerSources: { b3: 'b3' }, destinationAccounts: { 'cash:b3': 'b3' } };
+const today = { brokerId: 'b3', current: 9000 };
+check('off budget, not a goal: counts with its movements', off(none), [{ ...today, movements: hist }]);
+check('the same, as the broker cash account', off({ brokerSources: {}, destinationAccounts: { 'cash:b3': 'b3' } }), [{ ...today, movements: hist }]);
+check('off budget, a goal: left out', off(goalB3), []);
+check('a goal is known before its account is read', brokerCashOf([people[2]], sourcesOf({}, links, goalB3)), []);
+check('a portfolio account holds securities: today only', off({ brokerSources: {}, destinationAccounts: { 'portfolio:p': 'b3' } }), [today]);
+check('securities still in it: today only', off(own), [today]);
+check('migrated: the movements since', off(own, log('applied')), [{ ...today, movements: [[day(55), 8100], [day(50), 900]] }]);
+check('migration rolled back: today only', off(own, log('rolled-back')), [today]);
+check('on budget wins over any use', sourcesOf(read, links, { brokerSources: {}, destinationAccounts: { 'goal:g': 'b1' } }).b1.counted, true);
+check('no link at all: every broker counts', brokerCashOf(people, {}).length, 4);
 check('sales of a broker left out do not feed the estimate',
     values([old, tx('AAA', 10, 90, day(60), 'Buy', 'b3'), tx('AAA', 10, 90, day(50), 'Sell', 'b3')], [{ brokerId: 'b1', current: 100 }]), [15100, 16000]);
 
