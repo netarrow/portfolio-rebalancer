@@ -69,6 +69,7 @@ const makeState = (tag: string): BackupData => ({
     freeCommissionPeriods: [{ id: `fc-${tag}`, month: '2026-04', isins: ['IE00B4L5Y983'] }],
     plannedForecastExpenses: [{ id: `pe-${tag}`, name: 'Car', amount: 20000, date: '2028-01-01', enabled: true }],
     assetScope: { includeFamily: tag === 'A', includeIlliquid: true, excludedPersonIds: [] },
+    homeChartMode: tag === 'A' ? 'return' : 'value',
     people: [{ id: `person-${tag}`, name: `Person ${tag}` }],
     pacPlans: [{ id: `pac-${tag}`, ticker: 'VWCE', amount: 200 }],
     pacExecutions: [{ id: `pe-${tag}`, planId: `pac-${tag}`, dueDate: '2026-05-01', status: 'done' }],
@@ -237,7 +238,7 @@ const oldInto = storeFrom(A);
 const parsedV6 = restore(oldInto, v6File(B));
 for (const f of V6_FIELDS) check(`v6 field ${f} is restored`, read(oldInto, f), (B as unknown as Record<string, unknown>)[f]);
 const notInV6 = stored.filter(f => !(V6_FIELDS as readonly string[]).includes(f));
-check('the v6 file leaves 17 fields to the tool', notInV6.length, 17);
+check('the v6 file leaves 18 fields to the tool', notInV6.length, 18);
 for (const f of notInV6) check(`${f} keeps the local value`, read(oldInto, f), (A as unknown as Record<string, unknown>)[f]);
 check('the local YNAB goals group is kept', [parsedV6.ynabGoalsGroupId, parsedV6.ynabGoalsGroupName], [undefined, undefined]);
 
@@ -265,10 +266,11 @@ check('a minimal backup keeps the local YNAB write log', read(minimalInto, 'ynab
 
 console.log('\nmalformed input');
 
-const bad = { ...jsonFile(B), virtualBonds: 'oops', ynabMacroMappings: 42, assetScope: null, ynabFundingSettings: 'x', ynabWriteLog: [{ id: 1 }] };
+const bad = { ...jsonFile(B), virtualBonds: 'oops', ynabMacroMappings: 42, assetScope: null, homeChartMode: 'x', ynabFundingSettings: 'x', ynabWriteLog: [{ id: 1 }] };
 const badParsed = parseBackupData(bad, 'budget-1');
 check('a malformed list degrades to empty', badParsed.virtualBonds, []);
 check('malformed macro mappings degrade to empty', badParsed.ynabMacroMappings, { groups: {}, categories: {} });
+check('an unknown Home chart mode reads as value', badParsed.homeChartMode, 'value');
 check('a null asset scope degrades to include-all', badParsed.assetScope, { includeFamily: true, includeIlliquid: true, excludedPersonIds: [] });
 check('malformed funding settings degrade to the defaults', badParsed.ynabFundingSettings, DEFAULT_YNAB_FUNDING_SETTINGS);
 check('malformed write-log entries are dropped', badParsed.ynabWriteLog, []);

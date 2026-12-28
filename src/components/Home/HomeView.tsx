@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import { isVirtualBondTicker } from '../../types';
 import { aggregateMacroValues } from '../../utils/macroAggregation';
+import { useFreshBrokerCash } from '../../hooks/useFreshBrokerCash';
 import { brokerCashOf } from '../../utils/brokerCashHistory';
 import {
     computeXIRR, getCashFlowsByDate, getPortfolioValueSeries,
@@ -49,8 +50,9 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
     const {
         transactions, scopedTransactions, scopedBrokers, scopedSummary, scopedAssets, priceHistory, portfolios, goals,
         goalModeTargets, goalFlowPortfolioStates, effectiveAssetSettings, marketData, ynabGoals, pacPlans, pacExecutions,
-        brokerCashSources,
+        brokerCashSources, homeChartMode, setHomeChartMode,
     } = usePortfolio();
+    useFreshBrokerCash();
     const [now] = useState(() => new Date());
     const { todos, detected, tracking, writebackInUse, priceTickers } = useOperationsTodos(now);
     const today = isoDay(now);
@@ -142,6 +144,7 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
                 cash={cash}
                 xirr={xirr}
                 now={now}
+                returns={{ base, flows, mode: homeChartMode, onMode: setHomeChartMode }}
                 cashSub={freeCash >= 1 ? `${eur(freeCash)} ready to invest` : 'nothing idle'}
                 cashAccent={freeCash >= 1}
                 onOpenHistory={() => onNavigate('performance')}

@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useMemo, useEffect, useState, useRef } from 'react';
 import { calculateAssets, isGroupKey, isCashTicker, isVirtualBondTicker } from '../utils/portfolioCalculations';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import type { Transaction, Asset, AssetClass, PortfolioSummary, AssetSubClass, Portfolio, AllocationGroup, AssetDefinition, Broker, MacroAllocation, GoalAllocation, AssetAllocationSettings, PortfolioTargetConfig, LiquidityTargetConfig, Goal, YnabConfig, YnabCategory, YnabCategoryMapping, YnabMappingTarget, YnabFundingSettings, YnabCategoryGroupSummary, YnabGoal, SinkingCycle, YnabGoalAllocation, YnabGoalSyncCandidate, YnabMacroCategory, YnabMacroMappings, YnabDecisionHorizon, YnabLinkedCategory, YnabMonthSnapshot, YnabSpendingHistoryByBudget, PriceHistoryMap, PricePoint, VirtualBond, FreeCommissionPeriod, PlannedForecastExpense, AssetScope, Person, YnabAccountMapping, YnabAccountMappings, BrokerCashHistory, YnabBudgetRef, BrokerLiquiditySyncRow, BrokerAccrual, PacPlan, PacExecution, PriceSource, GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabGoalQuote, OperationRecord, SecurityBufferSettings, WealthPlanSettings } from '../types';
+import type { Transaction, Asset, AssetClass, PortfolioSummary, AssetSubClass, Portfolio, AllocationGroup, AssetDefinition, Broker, MacroAllocation, GoalAllocation, AssetAllocationSettings, PortfolioTargetConfig, LiquidityTargetConfig, Goal, YnabConfig, YnabCategory, YnabCategoryMapping, YnabMappingTarget, YnabFundingSettings, YnabCategoryGroupSummary, YnabGoal, SinkingCycle, YnabGoalAllocation, YnabGoalSyncCandidate, YnabMacroCategory, YnabMacroMappings, YnabDecisionHorizon, YnabLinkedCategory, YnabMonthSnapshot, YnabSpendingHistoryByBudget, PriceHistoryMap, PricePoint, VirtualBond, FreeCommissionPeriod, PlannedForecastExpense, AssetScope, HomeChartMode, Person, YnabAccountMapping, YnabAccountMappings, BrokerCashHistory, YnabBudgetRef, BrokerLiquiditySyncRow, BrokerAccrual, PacPlan, PacExecution, PriceSource, GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabGoalQuote, OperationRecord, SecurityBufferSettings, WealthPlanSettings } from '../types';
 import { getVirtualBondTicker, getVirtualBondId, DEFAULT_YNAB_FUNDING_SETTINGS, DEFAULT_SECURITY_BUFFER_SETTINGS, DEFAULT_WEALTH_PLAN_SETTINGS, EMPTY_YNAB_TRACKING_CONFIG } from '../types';
 import { normalizeYnabTrackingConfig, withEntry } from '../utils/ynabTrackingPlan';
 import { checkYnabGuardBudget, checkYnabWriteTarget } from '../utils/ynabWriteGuard';
@@ -290,6 +290,8 @@ interface PortfolioContextType {
     // transactions/brokers/assets/summary with excluded brokers' transactions
     // and liquidity removed.
     assetScope: AssetScope;
+    homeChartMode: HomeChartMode;
+    setHomeChartMode: (mode: HomeChartMode) => void;
     setAssetScope: (scope: AssetScope | ((prev: AssetScope) => AssetScope)) => void;
     hasScopeFlaggedBrokers: boolean;
     scopedTransactions: Transaction[];
@@ -444,6 +446,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const [freeCommissionPeriods, setFreeCommissionPeriods] = useLocalStorage<FreeCommissionPeriod[]>('portfolio_free_commissions', []);
     // Include everything by default — the toggles narrow the scope.
     const [assetScope, setAssetScope] = useLocalStorage<AssetScope>('portfolio_asset_scope', { includeFamily: true, includeIlliquid: true });
+    const [homeChartMode, setHomeChartMode] = useLocalStorage<HomeChartMode>('portfolio_home_chart_mode', 'value');
     // Household members a personal broker can be attributed to.
     const [people, setPeople] = useLocalStorage<Person[]>('portfolio_people', []);
 
@@ -1140,6 +1143,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         freeCommissionPeriods,
         plannedForecastExpenses: storedPlannedForecastExpenses,
         assetScope,
+        homeChartMode,
         people,
         pacPlans,
         pacExecutions,
@@ -1237,7 +1241,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return () => { if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current); };
     }, [transactions, assetSettings, portfolios, brokers, marketData,
         storedAssetAllocationSettings, macroAllocations, goalAllocations, goals, aggregateExcludedTickers, goalModeTargets, goalFlowPortfolioStates, ynabMappings, ynabFundingSettings, ynabAccountMappings,
-        ynabGoals, ynabGoalAllocations, ynabMacroMappings, ynabBudgetOwners, ynabTrackingConfig, ynabWriteLog, ynabGoalQuotes, operations, ynabConfig?.goalsGroupId, ynabConfig?.goalsGroupName, ynabConfig?.lastGoalsSyncAt, virtualBonds, freeCommissionPeriods, storedPlannedForecastExpenses, assetScope, people, pacPlans, pacExecutions, storedSecurityBufferSettings, storedWealthPlan]);
+        ynabGoals, ynabGoalAllocations, ynabMacroMappings, ynabBudgetOwners, ynabTrackingConfig, ynabWriteLog, ynabGoalQuotes, operations, ynabConfig?.goalsGroupId, ynabConfig?.goalsGroupName, ynabConfig?.lastGoalsSyncAt, virtualBonds, freeCommissionPeriods, storedPlannedForecastExpenses, assetScope, homeChartMode, people, pacPlans, pacExecutions, storedSecurityBufferSettings, storedWealthPlan]);
 
     // On opening, and on coming back to a page left open (a phone keeps it for
     // days): has another device written a newer copy? The sync above then finds
@@ -3024,6 +3028,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 freeCommissionPeriods: setFreeCommissionPeriods,
                 plannedForecastExpenses: setStoredPlannedForecastExpenses,
                 assetScope: setAssetScope,
+                homeChartMode: setHomeChartMode,
                 people: setPeople,
                 pacPlans: setPacPlans,
                 pacExecutions: setPacExecutions,
@@ -4532,6 +4537,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         deletePerson,
         assetScope,
         setAssetScope,
+        homeChartMode,
+        setHomeChartMode,
         hasScopeFlaggedBrokers,
         scopedTransactions,
         scopedBrokers,

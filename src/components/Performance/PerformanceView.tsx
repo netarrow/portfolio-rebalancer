@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Chart from 'react-apexcharts';
 import { usePortfolio } from '../../context/PortfolioContext';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
+import { useFreshBrokerCash } from '../../hooks/useFreshBrokerCash';
 import { useEcbDepositRates } from '../../hooks/useEcbDepositRates';
 import { getPortfolioValueSeries, getNetWorthSeries, getAssetPriceSeries, getCashFlowsByDate, getAssetDistributionFlows, getReturnSeries, computeTWR, computeXIRR, computeReturnStats, computeDrawdownAnalysis, type PortfolioScope } from '../../utils/performanceCalculations';
 import { buildPortfolioTree } from '../../utils/portfolioGroups';
@@ -34,7 +35,7 @@ function rangeFrom(range: RangeKey): string | undefined {
 
 const PerformanceView: React.FC = () => {
     // Scoped: respects the family/illiquid asset-scope toggles
-    const { scopedTransactions: transactions, priceHistory, portfolios, scopedBrokers: brokers, assetSettings, refreshHistory, ynabConfig, ynabAccountMappings, brokerCashHistory, brokerCashSources, refreshBrokerCashHistory } = usePortfolio();
+    const { scopedTransactions: transactions, priceHistory, portfolios, scopedBrokers: brokers, assetSettings, refreshHistory, brokerCashSources, refreshBrokerCashHistory } = usePortfolio();
 
     // Scope: 'networth' | 'g:<parentId>' | 'p:<portfolioId>' | 'b:<brokerId>' | 'a:<ticker>'
     const [scope, setScope] = useState('networth');
@@ -59,16 +60,7 @@ const PerformanceView: React.FC = () => {
     // rates actually in force over the track record.
     const ecb = useEcbDepositRates();
 
-    // Read the brokers' past cash from YNAB when a linked one has none, or it is
-    // from another day. Once per visit: a failure must not retry in a loop.
-    useEffect(() => {
-        if (!ynabConfig?.apiKey) return;
-        const today = new Date().toISOString().slice(0, 10);
-        // Every linked broker, also those the scope chips hide right now.
-        const stale = Object.keys(ynabAccountMappings).some(id => brokerCashHistory[id]?.fetchedAt.slice(0, 10) !== today);
-        if (stale) void refreshBrokerCashHistory();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    useFreshBrokerCash();
 
     const hasHistory = Object.keys(priceHistory).length > 0;
 

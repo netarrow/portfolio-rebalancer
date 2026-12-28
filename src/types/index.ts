@@ -88,6 +88,9 @@ export interface Person {
 
 // Which flagged brokers are counted in totals (true = included). Persisted as
 // a single app-wide preference; every counting view renders the same toggles.
+/** What the Home's headline changes and sparkline show. */
+export type HomeChartMode = 'value' | 'return';
+
 export interface AssetScope {
   includeFamily: boolean;
   includeIlliquid: boolean;

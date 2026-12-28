@@ -1,7 +1,7 @@
 import type {
     Transaction, AssetDefinition, Portfolio, Broker, AssetAllocationSettings, MacroAllocation, GoalAllocation, Goal,
     YnabCategoryMapping, YnabFundingSettings, YnabGoal, YnabGoalAllocation, YnabMacroMappings, VirtualBond,
-    FreeCommissionPeriod, PlannedForecastExpense, AssetScope, Person, YnabAccountMappings, PacPlan, PacExecution,
+    FreeCommissionPeriod, PlannedForecastExpense, AssetScope, HomeChartMode, Person, YnabAccountMappings, PacPlan, PacExecution,
     GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabGoalQuote, OperationRecord, SecurityBufferSettings, WealthPlanSettings,
 } from '../types';
 import { DEFAULT_SECURITY_BUFFER_SETTINGS, DEFAULT_YNAB_FUNDING_SETTINGS } from '../types';
@@ -69,6 +69,7 @@ export interface BackupData {
     plannedForecastExpenses?: PlannedForecastExpense[] | null;
     // Include/exclude family, illiquid and per-person brokers in the counting views.
     assetScope?: AssetScope;
+    homeChartMode?: HomeChartMode;
     // Household members personal brokers can be attributed to.
     people?: Person[];
     // PAC (piano di accumulo) auto-tracking plans and their installment ledger.
@@ -118,6 +119,7 @@ export function buildBackupData(state: BackupData): BackupData {
         freeCommissionPeriods: state.freeCommissionPeriods,
         plannedForecastExpenses: state.plannedForecastExpenses ?? null,
         assetScope: state.assetScope,
+        homeChartMode: state.homeChartMode,
         people: state.people,
         pacPlans: state.pacPlans,
         pacExecutions: state.pacExecutions,
@@ -171,6 +173,7 @@ export interface ParsedBackup {
     // null = never seeded: the auto-seed re-runs from the YNAB goals.
     plannedForecastExpenses?: PlannedForecastExpense[] | null;
     assetScope?: AssetScope;
+    homeChartMode?: HomeChartMode;
     people?: Person[];
     pacPlans?: PacPlan[];
     pacExecutions?: PacExecution[];
@@ -255,6 +258,7 @@ export function parseBackupData(raw: unknown, fallbackBudgetId?: string): Parsed
                 excludedPersonIds: asArray<string>(r.excludedPersonIds),
             }
             : { includeFamily: true, includeIlliquid: true, excludedPersonIds: [] }),
+        homeChartMode: optional(data, 'homeChartMode', r => (r === 'return' ? 'return' : 'value')),
         people: optional(data, 'people', r => asArray<Person>(r)),
         pacPlans: optional(data, 'pacPlans', r => asArray<PacPlan>(r)),
         pacExecutions: optional(data, 'pacExecutions', r => asArray<PacExecution>(r)),
@@ -301,6 +305,7 @@ export const BACKUP_STORAGE_KEYS = {
     freeCommissionPeriods: 'portfolio_free_commissions',
     plannedForecastExpenses: 'portfolio_forecast_planned_expenses',
     assetScope: 'portfolio_asset_scope',
+    homeChartMode: 'portfolio_home_chart_mode',
     people: 'portfolio_people',
     pacPlans: 'portfolio_pac_plans',
     pacExecutions: 'portfolio_pac_executions',

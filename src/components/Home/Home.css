@@ -27,6 +27,11 @@
 }
 .home-hero-solo { grid-template-columns: minmax(0, 1fr); }
 .home-hero-main { display: flex; flex-direction: column; gap: 0.35rem; }
+.home-hero-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.home-mode { display: flex; padding: 2px; border-radius: 999px; background: rgba(148, 163, 184, 0.12); }
+.home-mode button { all: unset; cursor: pointer; padding: 0.3rem 0.8rem; border-radius: 999px; font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); }
+.home-mode button[aria-pressed="true"] { background: var(--color-primary); color: white; }
+.home-mode button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 .home-big { font-size: clamp(2rem, 4.5vw, 2.9rem); font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .home-deltas { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.3rem; }
 .home-delta { font-size: 0.8rem; padding: 0.2rem 0.55rem; border-radius: 999px; background: rgba(148, 163, 184, 0.12); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
