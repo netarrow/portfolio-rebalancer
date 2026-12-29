@@ -3,7 +3,7 @@ import { usePortfolio } from '../../context/PortfolioContext';
 import type { PacPlan } from '../../types';
 import { carryInFor, estimateFee } from '../../utils/pacSchedule';
 import { computePortfolioInstalment, marketDataAt, portfolioPacTickers, summarizePortfolioInstalment, type PacOrder } from '../../utils/pacPortfolio';
-import { realCashAllocations } from '../../utils/operationsQueue';
+import { realCashAllocations } from '../../utils/brokerLiquidity';
 import '../Transactions/Transactions.css';
 
 interface Props {

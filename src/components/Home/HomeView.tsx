@@ -18,6 +18,7 @@ import { useSpendingFigures } from './useSpendingFigures';
 import WealthHero, { Kpi } from './WealthHero';
 import GroupRatioCard from './GroupRatioCard';
 import PortfolioTotalsCard from './PortfolioTotalsCard';
+import AllocationStatusCard from './AllocationStatusCard';
 import AssetClassTotalsCard from './AssetClassTotalsCard';
 import './Home.css';
 
@@ -236,6 +237,8 @@ const HomeView: React.FC<Props> = ({ onNavigate }) => {
             </div>
 
             <PortfolioTotalsCard onOpen={() => onNavigate('portfolios')} />
+
+            <AllocationStatusCard now={now} onOpen={() => onNavigate('operations')} />
 
             <AssetClassTotalsCard assets={scopedAssets} liquidity={liquidity} onOpen={() => onNavigate('stats')} />
 

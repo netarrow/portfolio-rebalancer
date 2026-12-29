@@ -40,3 +40,13 @@ export const brokerLiquidityStatus = (broker: Broker | undefined, investedValue:
 
 /** The Dashboard setting: keep the cash allocated to portfolios aside too. */
 export const RESERVE_ALLOCATED_CASH_KEY = 'portfolio_broker_reserve_allocated_cash';
+
+/** A broker whose cash allocations exceed its liquidity, scaled down to it. */
+export const realCashAllocations = (b: Broker): Broker => {
+    const allocations = b.liquidityAllocations ?? {};
+    const total = Object.values(allocations).reduce((s, v) => s + Math.max(0, v || 0), 0);
+    const available = Math.max(0, b.currentLiquidity || 0);
+    if (total <= available + 0.005) return b;
+    const k = total > 0 ? available / total : 0;
+    return { ...b, liquidityAllocations: Object.fromEntries(Object.entries(allocations).map(([id, v]) => [id, Math.max(0, v || 0) * k])) };
+};

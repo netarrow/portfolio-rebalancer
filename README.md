@@ -54,6 +54,12 @@ Then open the app and go to **Settings → Load Mock Data** to populate a full d
 
 ## The app, page by page
 
+### Home
+
+The first page to open: net worth, what is left to do, what is coming up, and where the money sits.
+
+- **Allocation and rebalancing** — every portfolio against its own targets (asset by asset, a group as one row), with the orders that bring it back: *Buy only, cash now* invests the cash set on the portfolio, capped to what its brokers hold for it; *Buy only, to target* says how much money it takes to be on target without selling, and what to buy with it; *Full rebalance* sells and buys, net of tax and fees. The first and the last are the same orders **Operations** proposes. Portfolios with € targets show how much is funded and what is left to buy; they never sell. The card only shows: orders are recorded from Operations.
+
 ### Dashboard
 
 The home hub: the financial summary, broker performance, allocation charts and per-portfolio rebalancing tables.

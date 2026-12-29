@@ -3,7 +3,7 @@ import { usePortfolio } from '../../context/PortfolioContext';
 import type { PacContributionMode, PacCostMode, PacFrequency, PacPlan, PacRoundingMode, PacTarget } from '../../types';
 import { computeInstalment } from '../../utils/pacSchedule';
 import { computePortfolioInstalment } from '../../utils/pacPortfolio';
-import { realCashAllocations } from '../../utils/operationsQueue';
+import { realCashAllocations } from '../../utils/brokerLiquidity';
 import '../Transactions/Transactions.css'; // .modal-overlay, .modal-content, .form-group, .form-input
 
 const FREQUENCY_LABELS: Record<PacFrequency, string> = {

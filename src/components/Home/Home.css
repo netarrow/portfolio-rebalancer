@@ -205,3 +205,24 @@
 .home-actotals-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--text-muted); cursor: pointer; user-select: none; }
 .home-actotals-toggle input { margin: 0; cursor: pointer; }
 .home-actotals-subs { display: block; margin-top: 2px; font-size: 0.75rem; }
+
+/* Allocation and rebalancing */
+/* Columns, not a grid: a closed portfolio leaves no hole beside an open one. */
+.home-alloc { columns: 2 400px; column-gap: var(--space-4); margin-bottom: calc(-1 * var(--space-4)); }
+.home-alloc-item { break-inside: avoid; margin-bottom: var(--space-4); padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); background: rgba(148, 163, 184, 0.05); border: 1px solid rgba(148, 163, 184, 0.12); }
+.home-alloc-item summary { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); cursor: pointer; list-style: none; font-size: 0.92rem; }
+.home-alloc-item summary::-webkit-details-marker { display: none; }
+.home-alloc-item summary:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 4px; }
+.home-alloc-item summary > :first-child::before { content: '▸'; display: inline-block; width: 1em; color: var(--text-muted); }
+.home-alloc-item[open] summary > :first-child::before { content: '▾'; }
+.home-alloc-item .home-buckets { margin: var(--space-3) 0; gap: var(--space-2); }
+.home-alloc-item .home-group-options { grid-template-columns: 1fr; gap: 0.15rem; margin-top: var(--space-3); border-top: 1px solid rgba(148, 163, 184, 0.12); padding-top: var(--space-3); }
+.home-alloc-item .home-group-options dd { margin-bottom: var(--space-3); }
+.home-alloc-item .home-group-options dd:last-child { margin-bottom: 0; }
+.home-orders { list-style: none; margin: 0.3rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+.home-orders li { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr) auto; gap: 0.5rem; align-items: center; font-size: 0.82rem; }
+.home-order-dir { font-size: 0.66rem; font-weight: 700; text-transform: uppercase; text-align: center; border-radius: 4px; padding: 0.05rem 0; }
+.home-order-dir.is-buy { color: var(--color-success); background: rgba(16, 185, 129, 0.14); }
+.home-order-dir.is-sell { color: var(--color-danger); background: rgba(239, 68, 68, 0.14); }
+.home-order-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-order-value { font-variant-numeric: tabular-nums; }

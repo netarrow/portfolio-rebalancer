@@ -3,16 +3,16 @@ import type {
     VirtualBond, YnabGoal, YnabGoalAllocation,
 } from '../types';
 import { getVirtualBondTicker, isVirtualBondTicker } from '../types';
-import { calculateAssets, isCashTicker, isGroupKey } from './portfolioCalculations';
-import { memberInfoFromAssets, resolveGroups } from './allocationGroups';
-import { buildPortfolioCalc, buildRebalanceOrders, computeBuyOnly, computeFullRebalance } from './rebalanceOrders';
+import { calculateAssets } from './portfolioCalculations';
+import { resolveGroups } from './allocationGroups';
+import { buildPortfolioCalc, buildRebalanceOrders, computeBuyOnly } from './rebalanceOrders';
+import { analyseAmountPortfolio, analysePercentPortfolio } from './portfolioAllocationStatus';
 import { carryInFor, generateInstalments } from './pacSchedule';
 import { computePortfolioInstalment, describePacOrders, isPortfolioPac } from './pacPortfolio';
 import { computeBrokerAccrual } from './brokerRemuneration';
-import { brokerLiquidityStatus } from './brokerLiquidity';
+import { brokerLiquidityStatus, realCashAllocations } from './brokerLiquidity';
 import { capexBondMatch, type CapexBondRules } from './capexBondMatch';
 import { capexNotesOutOfDate } from './ynabCapexNotes';
-import { amountTargetOrders, amountTargetUnits, planAmountBuys, resolveAmountTargets } from './amountTargets';
 import { buildGoalFlowPlan, goalFlowMoveToRequest, LIQUIDITY_LEVEL_ID } from './goalFlows';
 import { groupRatioDrifts } from './groupRatioDrift';
 import { buildMergedPortfolioView } from './mergedPortfolioView';
@@ -225,67 +225,30 @@ export const detectRebalance = (input: {
     driftPoints?: number;
 }): OperationTodo[] => {
     const threshold = input.driftPoints ?? REBALANCE_DRIFT_POINTS;
-    // Orders are for real money: a broker's cash allocations are cut down to
-    // what the broker actually holds when they add up to more.
-    const brokers = input.brokers.map(realCashAllocations);
     return input.portfolios.flatMap(portfolio => {
         // Amount-mode portfolios buy toward € targets, never sell: their own table drives them.
         if (portfolio.targetMode === 'amount') return [];
-        const allocations = portfolio.allocations || {};
-        if (Object.values(allocations).reduce((s, v) => s + (v || 0), 0) <= 0) return [];
-        const pc = buildPortfolioCalc(portfolio, input.transactions, input.assetSettings, input.marketData, brokers);
-        if (pc.totalValue <= 0) return [];
-        const resolved = resolveGroups(portfolio);
-        const preferredBroker = brokers.find(b => b.id === portfolio.preferredBrokerId);
-        // Buy only deploys the cash set on the portfolio, but never more than
-        // the cash its brokers really hold for it.
-        const realCash = brokers
-            .filter(b => !preferredBroker || b.id === preferredBroker.id)
-            .reduce((sum, b) => sum + (b.liquidityAllocations?.[portfolio.id] || 0), 0);
-        const deployable = Math.max(0, Math.min(portfolio.liquidity || 0, realCash));
-        const buyPc = { ...pc, portfolio: { ...portfolio, liquidity: deployable } };
-        const buyOnly = computeBuyOnly(buyPc, resolved, input.marketData);
+        const status = analysePercentPortfolio({ ...input, portfolio });
+        if (!status) return [];
+        const { drift, worst, deployable, fullOrders, cashOrders, plannedOrders: preview } = status;
+        const preferredBroker = input.brokers.find(b => b.id === portfolio.preferredBrokerId);
         const out: OperationTodo[] = [];
-
-        // Points off target, per row (a group is one row).
-        let drift = 0;
-        let worst = '';
-        const consider = (label: string, value: number, target: number) => {
-            const d = Math.abs((value / pc.totalValue) * 100 - target);
-            if (d > drift) { drift = d; worst = label; }
-        };
-        new Set([...pc.assets.map(a => a.ticker), ...Object.keys(allocations)]).forEach(t => {
-            if (isCashTicker(t) || isGroupKey(t) || isVirtualBondTicker(t) || resolved.tickerToGroupId[t.toUpperCase()]) return;
-            consider(t, pc.assets.find(a => a.ticker === t)?.currentValue || 0, allocations[t] || 0);
+        if (drift >= threshold && fullOrders.length > 0) out.push({
+            key: `rebalance:${portfolio.id}:full`, kind: 'rebalance', portfolioId: portfolio.id, mode: 'Full', orders: fullOrders,
+            urgency: 'due', title: `Rebalance ${portfolio.name}`,
+            detail: `${worst} is ${drift.toFixed(1)} points off target · ${fullOrders.length} order${fullOrders.length === 1 ? '' : 's'}`,
         });
-        Object.values(resolved.groupById).forEach(g => {
-            const info = memberInfoFromAssets(g.members, pc.assets, input.marketData);
-            consider(g.label || g.id, Object.values(info).reduce((s, m) => s + m.currentValue, 0), allocations[g.id] || 0);
-        });
-
-        if (drift >= threshold) {
-            const fullRebalance = computeFullRebalance(pc, resolved, input.marketData, input.assetSettings, input.brokers, preferredBroker);
-            const orders = buildRebalanceOrders({ mode: 'Full', portfolioCalc: pc, resolved, marketData: input.marketData, buyOnly, fullRebalance, allTransactions: input.transactions, preferredBroker });
-            if (orders.length > 0) out.push({
-                key: `rebalance:${portfolio.id}:full`, kind: 'rebalance', portfolioId: portfolio.id, mode: 'Full', orders,
-                urgency: 'due', title: `Rebalance ${portfolio.name}`,
-                detail: `${worst} is ${drift.toFixed(1)} points off target · ${orders.length} order${orders.length === 1 ? '' : 's'}`,
-            });
-        }
         // Leftovers under the cash tolerance are not worth an order of their own.
         if (deployable >= BROKER_CASH_TOLERANCE) {
-            const orders = buildRebalanceOrders({ mode: 'BuyOnly', portfolioCalc: buyPc, resolved, marketData: input.marketData, buyOnly, allTransactions: input.transactions, preferredBroker });
             const capped = deployable < (portfolio.liquidity || 0) - 0.5;
-            if (orders.length > 0) out.push({
-                key: `rebalance:${portfolio.id}:buyonly`, kind: 'rebalance', portfolioId: portfolio.id, mode: 'BuyOnly', orders,
+            if (cashOrders.length > 0) out.push({
+                key: `rebalance:${portfolio.id}:buyonly`, kind: 'rebalance', portfolioId: portfolio.id, mode: 'BuyOnly', orders: cashOrders,
                 urgency: 'due', title: `Invest ${portfolio.name}'s cash (Buy only)`,
-                detail: `${eur0(deployable)} to deploy${capped ? ` (${eur0(portfolio.liquidity || 0)} set on the portfolio, capped to the cash at the broker${preferredBroker ? '' : 's'})` : ''} · ${orders.length} order${orders.length === 1 ? '' : 's'}`,
+                detail: `${eur0(deployable)} to deploy${capped ? ` (${eur0(portfolio.liquidity || 0)} set on the portfolio, capped to the cash at the broker${preferredBroker ? '' : 's'})` : ''} · ${cashOrders.length} order${cashOrders.length === 1 ? '' : 's'}`,
             });
         } else if ((portfolio.liquidity || 0) >= BROKER_CASH_TOLERANCE) {
             // The Dashboard's Buy only column sizes these on the Liquidity typed
             // on the portfolio; without cash at a broker they are shown, not run.
-            const planned = computeBuyOnly(pc, resolved, input.marketData);
-            const preview = buildRebalanceOrders({ mode: 'BuyOnly', portfolioCalc: pc, resolved, marketData: input.marketData, buyOnly: planned, allTransactions: input.transactions, preferredBroker });
             if (preview.length > 0) out.push({
                 key: `rebalance:${portfolio.id}:buyonly-unfunded`, kind: 'rebalance', portfolioId: portfolio.id, mode: 'BuyOnly', preview,
                 urgency: 'info', view: 'dashboard', title: `Buy only for ${portfolio.name}: cash to allocate first`,
@@ -393,16 +356,6 @@ export const buildCashInvestOrders = (input: {
     const resolved = resolveGroups(portfolio);
     const buyOnly = computeBuyOnly(pc, resolved, input.marketData);
     return buildRebalanceOrders({ mode: 'BuyOnly', portfolioCalc: pc, resolved, marketData: input.marketData, buyOnly, allTransactions: input.transactions, preferredBroker: input.broker });
-};
-
-/** A broker whose cash allocations exceed its liquidity, scaled down to it. */
-export const realCashAllocations = (b: Broker): Broker => {
-    const allocations = b.liquidityAllocations ?? {};
-    const total = Object.values(allocations).reduce((s, v) => s + Math.max(0, v || 0), 0);
-    const available = Math.max(0, b.currentLiquidity || 0);
-    if (total <= available + 0.005) return b;
-    const k = total > 0 ? available / total : 0;
-    return { ...b, liquidityAllocations: Object.fromEntries(Object.entries(allocations).map(([id, v]) => [id, Math.max(0, v || 0) * k])) };
 };
 
 export const detectCapex = (input: {
@@ -555,22 +508,11 @@ export const detectCapexMatching = (input: {
     virtualBonds: VirtualBond[];
     now: Date;
 }): OperationTodo[] => {
-    const brokers = input.brokers.map(realCashAllocations);
     return input.portfolios.filter(p => p.targetMode === 'amount').flatMap(portfolio => {
-        const rows = resolveAmountTargets(portfolio, input.allocations, input.goals, input.virtualBonds);
-        if (rows.length === 0) return [];
-        const txs = input.transactions.filter(t => t.portfolioId === portfolio.id);
-        const { assets } = calculateAssets(txs, input.assetSettings, input.marketData);
-        const units = amountTargetUnits({ portfolio, rows, assets, assetSettings: input.assetSettings, marketData: input.marketData });
-        const preferred = brokers.find(b => b.id === portfolio.preferredBrokerId);
-        const realCash = brokers.filter(b => !preferred || b.id === preferred.id)
-            .reduce((sum, b) => sum + (b.liquidityAllocations?.[portfolio.id] || 0), 0);
-        const budget = Math.max(0, Math.min(portfolio.liquidity || 0, realCash));
-        const plan = planAmountBuys(units.map(u => u.unit), budget);
+        const status = analyseAmountPortfolio({ ...input, portfolio, date: isoDay(input.now) });
+        if (!status) return [];
+        const { targets: rows, plan, deployable: budget, cashOrders: orders } = status;
         if (plan.totalGap <= 0.5) return [];
-        const orders = budget > 0
-            ? amountTargetOrders({ portfolio, units, plan, portfolioTransactions: txs, date: isoDay(input.now), brokerId: portfolio.preferredBrokerId })
-            : [];
         const nearest = rows.map(r => r.dueDate).filter((d): d is string => !!d).sort()[0];
         if (orders.length > 0) return [{
             key: `capex-match:${portfolio.id}`, kind: 'capex-match', portfolioId: portfolio.id, orders, dueDate: nearest,
