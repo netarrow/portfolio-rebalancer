@@ -2071,6 +2071,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const pIdBonds = 'mock-p-bonds';
         const pIdSafe = 'mock-p-safe';
         const pIdLadder = 'mock-p-ladder';
+        const pIdPension = 'mock-p-pension';
 
         // 1. Define Assets — ETFs and bond ETFs only (no crypto by design),
         // plus one single BTP on the MOT for the goal-matching portfolio.
@@ -2134,7 +2135,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         addTx(pIdBonds, 'IE00BDBRDM35', 90, 500, 4.80, 'Buy', 'Trade Republic');
 
         // --- SCENARIO 4: Safety Net (Protection — long-duration & overnight) ---
-        addTx(pIdSafe, 'LU0290358497', 60, 450, 139.50, 'Buy', 'Directa');
+        // Held for the whole year of the charts, so the net worth line shows the
+        // regular savings rather than one large deposit.
+        addTx(pIdSafe, 'LU0290358497', 365, 450, 139.50, 'Buy', 'Directa');
         addTx(pIdSafe, 'IE00B1FZS798', 120, 50, 180.00, 'Buy', 'Directa');
 
         // --- SCENARIO 4b: Scope flags coverage ---
@@ -2142,7 +2145,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         // pension fund position (broker b5, illiquid) — both togglable in the
         // counting views via the asset-scope chips.
         addTx(pIdMain, 'IE00B3RBWM25', 150, 30, 108.00, 'Buy', 'Conto Cointestato');
-        addTx(pIdSafe, 'COMETA-CRESCITA', 180, 500, 26.00, 'Buy', 'Fondo Pensione');
+        addTx(pIdPension, 'COMETA-CRESCITA', 180, 500, 26.00, 'Buy', 'Fondo Pensione');
 
         // --- SCENARIO 4c: Goal Ladder (targets in €, asset-liability matching) ---
         // 3 lots (€3,000 nominal) of a BTP covering the house deposit, some
@@ -2351,6 +2354,16 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 targetMode: 'amount',
                 amountTargets: { 'LU0290358497': 5000 },
                 allocations: {}
+            },
+            {
+                // Held only at the illiquid broker, on its own so that no other
+                // portfolio's rebalance proposes to sell it.
+                id: pIdPension,
+                name: 'Pension Fund',
+                description: 'COMETA — locked until retirement',
+                goalId: 'goal-security',
+                order: 5,
+                allocations: { 'COMETA-CRESCITA': 100 }
             }
         ];
 
@@ -2368,7 +2381,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 ownerId: 'person-a',
                 commissionType: 'fixed',
                 commissionFixed: 2.5,
-                currentLiquidity: 1500,
+                currentLiquidity: 6000,
+                // Cash of the Main Strategy: what its "Buy only" can spend.
+                liquidityAllocations: { [pIdMain]: 2000 },
                 // A percent wire fee with a floor and a cap: the shape that makes
                 // one big transfer cheaper than several small ones.
                 transferCost: { type: 'percent', percent: 0.1, min: 1, max: 5 }
@@ -2468,7 +2483,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             'IE00B3RBWM25': { days: 120, start: 105.00, end: 115.00, vol: 0.011 },
             'IE00BDBRDM35': { days: 90, start: 4.80, end: 5.10, vol: 0.004 },
             'IE00B1FZS798': { days: 120, start: 180.00, end: 175.50, vol: 0.007, basis: 'clean' },
-            'LU0290358497': { days: 60, start: 139.50, end: 142.10, vol: 0.001 },
+            'LU0290358497': { days: 365, start: 139.50, end: 142.10, vol: 0.001 },
             'COMETA-CRESCITA': { days: 180, start: 26.00, end: 28.40, vol: 0.003 },
             'IT0005534141': { days: 150, start: 98.60, end: 99.80, vol: 0.002 },
         };
@@ -2697,7 +2712,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 [pIdSafe]: { mode: 'percent', value: 15 },
                 // Goal Ladder answers to its dated goals, not to a share of the
                 // wealth: it counts in the total but is never moved from here.
-                [pIdLadder]: { mode: 'locked', value: 0 }
+                [pIdLadder]: { mode: 'locked', value: 0 },
+                [pIdPension]: { mode: 'locked', value: 0 }
             }
         });
         // 7a-bis. Household members: personal brokers are split between two
@@ -2821,7 +2837,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         // more portfolios via goal allocations (drives the YNAB Goals page).
         setYnabGoals([
             { id: 'yg-house', ynabBudgetId: 'mock-budget-id', name: 'House Down Payment', targetAmount: 60000, targetDate: '2027-12-01', cashCoverage: 15000, ynabMonthlyFunding: 800, ynabActivityThisMonth: 800, goalType: 'TB', targetSource: 'parsed-name', lastSyncedAt: timestamp },
-            { id: 'yg-car', ynabBudgetId: 'mock-budget-id', name: 'New Car', targetAmount: 25000, targetDate: '2026-09-01', cashCoverage: 9000, ynabMonthlyFunding: 400, ynabActivityThisMonth: 400, goalType: 'TBD', targetSource: 'parsed-note', lastSyncedAt: timestamp },
+            { id: 'yg-car', ynabBudgetId: 'mock-budget-id', name: 'New Car', targetAmount: 25000, targetDate: addPeriods(todayIso, 'monthly', 20), cashCoverage: 9000, ynabMonthlyFunding: 400, ynabActivityThisMonth: 400, goalType: 'TBD', targetSource: 'parsed-note', lastSyncedAt: timestamp },
             { id: 'yg-sabbatical', ynabBudgetId: 'mock-budget-id', name: 'Sabbatical Year', targetAmount: 40000, cashCoverage: 5000, ynabMonthlyFunding: 300, targetSource: 'manual-override', lastSyncedAt: timestamp },
             // Target taken from YNAB's own goal fields (no "15000€ by 2029-06" in
             // the category name or note) — the case the forecast used to miss.
@@ -2915,6 +2931,13 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             categories: {
                 'ynab-cat-9': 'compressible', // Restaurants & Takeaway overrides its group
             },
+            // When each outflow was decided ('ynab-grp-life' left out here too).
+            decisionGroups: {
+                'ynab-grp-hous': 'past',
+                'ynab-grp-exp': 'current',
+                'ynab-grp-inv': 'future',
+                'ynab-grp-sav': 'future',
+            },
         });
 
         // 8d. Broker ↔ YNAB account mappings: spread over both budgets, so the
@@ -2943,6 +2966,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
         setYnabWriteLog([]);
         setYnabGoalQuotes([]);
+        setOperations([]);
 
         // 8f. Forecast planned expenses: re-seeded from the mock YNAB goals.
         setStoredPlannedForecastExpenses(null);
@@ -2951,12 +2975,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         // move part of the oversized Safety Net into Growth and Security, with
         // Bond Allocation frozen — Growth still has its other portfolios to land in.
         setGoalModeTargets({ [LIQUIDITY_LEVEL_ID]: 10, 'goal-growth': 40, 'goal-protection': 42, 'goal-security': 8 });
-        setGoalFlowPortfolioStates({ [pIdBonds]: 'frozen' });
+        setGoalFlowPortfolioStates({ [pIdBonds]: 'frozen', [pIdPension]: 'frozen' });
 
         // Pyramid roles, for the Security Buffer and the investment plan.
         setSecurityBufferSettings({
             ...DEFAULT_SECURITY_BUFFER_SETTINGS, birthYear: new Date().getFullYear() - 40, riskFreePct: 2, riskFreeDate: timestamp.slice(0, 10),
-            roles: { [pIdMain]: 'growth', [pIdSafe]: 'emergency', [pIdLadder]: 'goal' },
+            roles: { [pIdMain]: 'growth', [pIdSafe]: 'emergency', [pIdLadder]: 'goal', [pIdPension]: 'excluded' },
         });
 
         // Goal Pyramid: portfolios place their holdings by role; the free cash

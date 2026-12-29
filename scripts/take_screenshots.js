@@ -11,6 +11,7 @@ const ROOT = path.join(__dirname, '..');
 const OUT = path.join(ROOT, 'screenshots');
 const URL = process.env.APP_URL || 'http://localhost:3002';
 const VIEW = { width: 1440, height: 900 };
+const PHONE = { width: 390, height: 844 };
 
 if (!fs.existsSync(OUT)) fs.mkdirSync(OUT, { recursive: true });
 
@@ -167,28 +168,152 @@ async function scrollAndShoot(page, base) {
   }
 }
 
-(async () => {
-  // PUPPETEER_NO_SANDBOX=1 when running as root (containers, CI).
-  const browser = await puppeteer.launch({
-    headless: 'new',
-    defaultViewport: VIEW,
-    args: process.env.PUPPETEER_NO_SANDBOX ? ['--no-sandbox'] : [],
+// The mock YNAB key is fake, so the YNAB API is answered here, from memory: the
+// accounts of the mock budgets (ids match the mock off-budget map and write
+// guard), their movements, and the writes of a migration. Nothing reaches YNAB:
+// whatever is not handled below is refused.
+function createFakeYnab() {
+  const account = (id, name, eur, onBudget = false) => ({
+    id, name, type: onBudget ? 'checking' : 'otherAsset', on_budget: onBudget, closed: false, deleted: false,
+    balance: Math.round(eur * 1000), cleared_balance: Math.round(eur * 1000), uncleared_balance: 0,
+    transfer_payee_id: `pay-${id}`,
   });
-  const page = await browser.newPage();
-  await page.setViewport(VIEW);
+  const accounts = {
+    'mock-budget-id': [
+      account('mock-acc-checking', 'Conto Corrente', 12000, true),
+      account('mock-acc-degiro', 'Degiro', 46015),
+      account('mock-acc-directa', 'Directa', 92266.5),
+      account('mock-acc-goal-house', '🎯 House', 0),
+      account('mock-acc-goal-car', '🎯 New car', 0),
+      account('mock-acc-growth', '🏦 Main Strategy', 0),
+      account('mock-acc-fondo', 'Fondo Pensione', 14200),
+    ],
+    'mock-budget-personal': [account('mock-acc-tr', 'Trade Republic', 18500)],
+  };
+  const opening = new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 10);
+  const transactions = Object.values(accounts).flat()
+    .filter((a) => a.balance)
+    .map((a) => ({ id: `open-${a.id}`, account_id: a.id, date: opening, amount: a.balance, cleared: 'cleared', deleted: false }));
+  let seq = 1;
 
-  console.log('Loading app…');
-  await page.goto(URL, { waitUntil: 'networkidle2' });
-  await sleep(800);
+  const refresh = (list) => {
+    for (const a of list) {
+      const own = transactions.filter((t) => t.account_id === a.id);
+      a.balance = own.reduce((s, t) => s + t.amount, 0);
+      a.cleared_balance = own.filter((t) => t.cleared !== 'uncleared').reduce((s, t) => s + t.amount, 0);
+      a.uncleared_balance = a.balance - a.cleared_balance;
+    }
+  };
 
-  console.log('Loading mock data…');
-  await loadMock(page);
+  const create = (list, input) => {
+    const t = { ...input, id: `tx-${seq++}`, deleted: false };
+    transactions.push(t);
+    const other = list.find((a) => a.transfer_payee_id === input.payee_id);
+    if (other) {
+      const twin = { ...t, id: `tx-${seq++}`, account_id: other.id, amount: -t.amount, import_id: undefined, transfer_account_id: t.account_id, transfer_transaction_id: t.id };
+      Object.assign(t, { transfer_account_id: other.id, transfer_transaction_id: twin.id });
+      transactions.push(twin);
+    }
+    return t;
+  };
 
-  // ---------- DASHBOARD ----------
+  return (method, url, body) => {
+    const [budgetId, kind, id, sub] = new global.URL(url).pathname.split('/').slice(3).map(decodeURIComponent);
+    const list = accounts[budgetId];
+    if (!list) return null;
+    if (kind === 'accounts' && method === 'GET' && !id) return { accounts: list };
+    if (kind === 'accounts' && method === 'GET' && sub === 'transactions') {
+      return { transactions: transactions.filter((t) => t.account_id === id) };
+    }
+    if (kind === 'accounts' && method === 'POST') {
+      const created = account(`mock-acc-new-${seq++}`, body.account.name, 0);
+      list.push(created);
+      return { account: created };
+    }
+    if (kind === 'transactions' && method === 'POST') {
+      const saved = body.transactions.map((t) => create(list, t));
+      refresh(list);
+      return { transactions: saved, duplicate_import_ids: [] };
+    }
+    if (kind === 'transactions' && method === 'PUT') {
+      const t = transactions.find((x) => x.id === id);
+      if (!t) return null;
+      Object.assign(t, body.transaction);
+      refresh(list);
+      return { transaction: t };
+    }
+    return null;
+  };
+}
+
+async function interceptYnab(page) {
+  const ynab = createFakeYnab();
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' };
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    if (!req.url().startsWith('https://api.ynab.com/')) return req.continue();
+    if (req.method() === 'OPTIONS') return req.respond({ status: 204, headers: cors });
+    const data = ynab(req.method(), req.url(), req.postData() ? JSON.parse(req.postData()) : undefined);
+    return req.respond({
+      status: data ? 200 : 401,
+      contentType: 'application/json',
+      headers: cors,
+      body: JSON.stringify(data ? { data } : { error: { id: '401', name: 'unauthorized', detail: 'mock' } }),
+    });
+  });
+}
+
+// Clicks the first visible button whose text matches, inside `scope` (a
+// selector; the last match wins, so '.modal-content' is the topmost modal).
+async function clickButton(page, source, scope = 'body') {
+  const ok = await page.evaluate((source, scope) => {
+    const re = new RegExp(source, 'i');
+    const root = [...document.querySelectorAll(scope)].pop();
+    const btn = [...(root?.querySelectorAll('button') ?? [])].find((b) => !b.disabled && re.test(b.textContent.trim()));
+    if (!btn) return false;
+    btn.scrollIntoView({ block: 'center' });
+    btn.click();
+    return true;
+  }, source, scope);
+  if (!ok) console.warn(`  !! button not found: ${source}`);
+  await sleep(600);
+  return ok;
+}
+
+// Brings the first heading (or any `selector`) whose text matches to the top.
+async function scrollTo(page, source, selector = 'h2, h3, h4') {
+  const ok = await page.evaluate((source, selector) => {
+    const el = [...document.querySelectorAll(selector)].find((e) => new RegExp(source, 'i').test(e.textContent.trim()));
+    if (!el) return false;
+    el.scrollIntoView({ block: 'start' });
+    window.scrollBy(0, -90);
+    return true;
+  }, source, selector);
+  if (!ok) console.warn(`  !! not found on the page: ${source}`);
+  await sleep(500);
+  return ok;
+}
+
+// A shot taller than the usual window, for modals and pages that need it.
+async function tallShot(page, name, height) {
+  const before = page.viewport();
+  await page.setViewport({ ...before, height });
+  await sleep(700);
+  await shot(page, name);
+  await page.setViewport(before);
+  await sleep(300);
+}
+
+const sections = {};
+
+// ---------- DASHBOARD ----------
+sections.dashboard = async (page) => {
   console.log('Dashboard');
   await navTo(page, 'Dashboard');
   await sleep(800);
-  await scrollAndShoot(page, 'dashboard');
+  await shot(page, 'dashboard_top');
+  if (await scrollTo(page, '^broker performance')) await shot(page, 'dashboard_middle');
+  if (await scrollTo(page, '^rebalancing: main strategy')) await shot(page, 'dashboard_bottom');
 
   // Goal matching: the table of the portfolio whose targets are in €
   const goalMatchingFound = await page.evaluate(() => {
@@ -300,7 +425,7 @@ async function scrollAndShoot(page, base) {
       if (loaded) break;
       await sleep(1000);
     }
-    // Select the top proposal (fills ISIN + label), enter the price and take
+    // Select the top proposal (fills ISIN, label and price) and take
     // the suggested lot quantity ("Use"), so the shot shows the proposal.
     await page.evaluate(() => {
       const overlay = [...document.querySelectorAll('.modal-overlay')].pop();
@@ -308,7 +433,6 @@ async function scrollAndShoot(page, base) {
       if (row) row.click();
     });
     await sleep(300);
-    await fillField(page, 'price per unit', '99.40');
     await page.evaluate(() => {
       const overlay = [...document.querySelectorAll('.modal-overlay')].pop();
       const use = [...(overlay?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Use');
@@ -325,8 +449,10 @@ async function scrollAndShoot(page, base) {
     });
     await sleep(400);
   }
+};
 
-  // ---------- STATS ----------
+// ---------- STATS ----------
+sections.stats = async (page) => {
   console.log('Stats');
   await navTo(page, 'Stats');
   await sleep(700);
@@ -359,11 +485,23 @@ async function scrollAndShoot(page, base) {
     }
   }
 
-  // Portfolio chips: a selection of the first two, then back to everything —
-  // the choice is persisted and must not leak into the later shots.
+  // The group's borrowed slice in the pyramid, named on hover.
   const clickStats = (selector, label) => page.evaluate((selector, label) => {
     [...document.querySelectorAll(selector)].find((b) => b.textContent.trim() === label)?.click();
   }, selector, label);
+  await clickStats('.stats-tab', 'Overview');
+  await sleep(2000);
+  if (await scrollTo(page, '^(goal|bucket).*distribution|pyramid')) {
+    const growth = await page.evaluateHandle(() =>
+      [...document.querySelectorAll('div')].filter((d) => d.children.length <= 2 && /^Growth \d/.test(d.textContent.trim())).pop() ?? null);
+    if (growth.asElement()) await growth.asElement().hover();
+    else console.warn('  !! no Growth slice to hover');
+    await sleep(500);
+    await shot(page, 'stats_goal_pyramid_merged');
+  }
+
+  // Portfolio chips: a selection of the first two, then back to everything —
+  // the choice is persisted and must not leak into the later shots.
   await clickStats('.stats-tab', 'Overview');
   await clickStats('.stats-scope-actions button', 'None');
   for (const i of [0, 1]) {
@@ -375,8 +513,10 @@ async function scrollAndShoot(page, base) {
   await shot(page, 'stats_portfolio_filter');
   await clickStats('.stats-scope-actions button', 'All');
   await sleep(300);
+};
 
-  // ---------- FUND RELOCATION ----------
+// ---------- FUND RELOCATION ----------
+sections.fundRelocation = async (page) => {
   console.log('Capital Allocation');
   await navTo(page, 'Capital Allocation');
   await sleep(700);
@@ -391,17 +531,24 @@ async function scrollAndShoot(page, base) {
     if (endpoints.length < 2) return;
     const from = endpoints[0].querySelector('select');
     const to = endpoints[1].querySelector('select');
-    const values = [...from.options].map((o) => o.value);
-    setSelect(from, values[0]);
-    // Aim at a portfolio under a DIFFERENT goal (mock: Main Strategy → Bond
-    // Allocation), otherwise the before/after pyramid barely moves and the
-    // screenshot fails to show what the page is for.
-    setSelect(to, values[2] ?? values.find((v) => v !== values[0]) ?? values[0]);
+    const pick = (el, name) => {
+      const option = [...el.options].find((o) => o.textContent.startsWith(name));
+      if (option) setSelect(el, option.value);
+    };
+    // Two different goals, otherwise the before/after pyramid barely moves and
+    // the screenshot fails to show what the page is for.
+    pick(from, 'Safety Net');
+    pick(to, 'Main Strategy (group)');
   });
   await sleep(400);
   await fillField(page, 'net amount to invest', '20000');
   await sleep(900);
-  await scrollAndShoot(page, 'fund_relocation');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await sleep(400);
+  await tallShot(page, 'fund_relocation_flows', 1300);
+  if (await scrollTo(page, 'Portfolio', '.reloc-endpoint')) await tallShot(page, 'fund_relocation_top', 1300);
+  if (await scrollTo(page, '^cost of the move')) await tallShot(page, 'fund_relocation_middle', 1300);
+  if (await scrollTo(page, '^bucket pyramid')) await tallShot(page, 'fund_relocation_bottom', 1100);
   // The before/after Stats charts get their own shot: they are the point of the section.
   await page.evaluate(() => {
     const h = [...document.querySelectorAll('.reloc-section-title')].find((x) =>
@@ -411,8 +558,10 @@ async function scrollAndShoot(page, base) {
   });
   await sleep(600);
   await shot(page, 'fund_relocation_charts');
+};
 
-  // ---------- PERFORMANCE ----------
+// ---------- PERFORMANCE ----------
+sections.performance = async (page) => {
   console.log('Performance');
   await navTo(page, 'Performance');
   await sleep(1200);
@@ -421,7 +570,7 @@ async function scrollAndShoot(page, base) {
   const assetScoped = await page.evaluate(() => {
     const sel = document.querySelector('select');
     if (!sel) return false;
-    const opt = [...sel.options].find((o) => o.value.startsWith('a:'));
+    const opt = [...sel.options].find((o) => o.value === 'a:IE00B1FZS798');
     if (!opt) return false;
     sel.value = opt.value;
     sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -457,29 +606,23 @@ async function scrollAndShoot(page, base) {
     });
     await sleep(900);
   }
-  // Risk metrics row (ann. return / volatility / Sharpe / max drawdown)
-  const riskFound = await page.evaluate(() => {
-    const el = [...document.querySelectorAll('*')].find(
-      (e) => e.children.length === 0 && /sharpe/i.test(e.textContent || '')
-    );
-    if (el) {
-      el.scrollIntoView({ block: 'center' });
-      return true;
-    }
-    return false;
-  });
-  if (riskFound) {
-    await sleep(500);
-    await shot(page, 'performance_risk_metrics');
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await sleep(300);
+  if (await clickButton(page, 'underwater')) {
+    await sleep(1200);
+    await scrollTo(page, '^distance from peak', 'div');
+    await shot(page, 'performance_drawdown');
+    await clickButton(page, 'underwater');
   }
+};
 
-  // ---------- EXPENSE ANALYSIS ----------
+// ---------- EXPENSE ANALYSIS ----------
+sections.expensePlanning = async (page) => {
   console.log('Expense Planning');
   await navTo(page, 'Expense Planning');
   await sleep(1000);
-  await scrollAndShoot(page, 'summary_analysis');
+  await tallShot(page, 'summary_analysis_top', 1100);
+  if (await scrollTo(page, '^spending by macro')) await tallShot(page, 'summary_analysis_middle', 1300);
+  if (await scrollTo(page, '^liquidity')) await tallShot(page, 'summary_analysis_bottom', 1100);
+  await clickButton(page, '^configure$');
   // The category mapping (nature + account) and the liquidity coverage under it.
   const mappingFound = await page.evaluate(() => {
     const h = [...document.querySelectorAll('h3')].find((e) => /^category mapping$/i.test(e.textContent.trim()));
@@ -490,8 +633,10 @@ async function scrollAndShoot(page, base) {
     await sleep(400);
     await shot(page, 'summary_macro_mapping');
   }
+};
 
-  // ---------- TRANSACTIONS ----------
+// ---------- TRANSACTIONS ----------
+sections.transactions = async (page) => {
   console.log('Transactions');
   await navTo(page, 'Transactions');
   await sleep(700);
@@ -579,7 +724,7 @@ async function scrollAndShoot(page, base) {
   }
   // Bulk edit toolbar — check first row checkbox
   const bulk = await page.evaluate(() => {
-    const cb = document.querySelector('input[type="checkbox"]');
+    const cb = document.querySelector('tbody input[type="checkbox"]');
     if (cb) {
       cb.click();
       return true;
@@ -590,16 +735,21 @@ async function scrollAndShoot(page, base) {
     await sleep(400);
     await shot(page, 'transactions_bulk_edit');
     await page.evaluate(() => {
-      const cb = document.querySelector('input[type="checkbox"]');
+      const cb = document.querySelector('tbody input[type="checkbox"]');
       if (cb && cb.checked) cb.click();
     });
     await sleep(200);
   }
+};
 
-  // ---------- PORTFOLIOS ----------
+// ---------- PORTFOLIOS ----------
+sections.portfolios = async (page) => {
   console.log('Portfolios');
   await navTo(page, 'Portfolios');
   await sleep(700);
+  // The Security Buffer panel opens by default and has a shot of its own.
+  await page.evaluate(() => document.querySelector('.sb-toggle[aria-expanded="true"]')?.click());
+  await sleep(300);
   await shot(page, 'portfolios_page');
   // Open the first portfolio's allocation editor (Main Strategy → has the
   // "World Equity" market group) via the "Manage allocations" button.
@@ -713,8 +863,23 @@ async function scrollAndShoot(page, base) {
     }
     await closeAllocationsModal();
   }
+};
 
-  // ---------- GOALS ----------
+// ---------- PORTFOLIOS: GROUP RATIO AND SECURITY BUFFER ----------
+sections.portfolioPanels = async (page) => {
+  await navTo(page, 'Portfolios');
+  await page.evaluate(() => document.querySelector('button[aria-label="Edit group ratio"]')?.click());
+  await sleep(600);
+  await shot(page, 'portfolio_group_ratio');
+  await closeTopModal(page);
+  await page.evaluate(() => document.querySelector('.sb-toggle[aria-expanded="false"]')?.click());
+  await sleep(600);
+  await scrollTo(page, 'security buffer target', '.sb-toggle');
+  await tallShot(page, 'portfolio_security_buffer', 1300);
+};
+
+// ---------- GOALS ----------
+sections.goals = async (page) => {
   console.log('Buckets');
   await navTo(page, 'Buckets');
   await sleep(800);
@@ -739,8 +904,10 @@ async function scrollAndShoot(page, base) {
     await page.keyboard.press('Escape');
     await sleep(300);
   }
+};
 
-  // ---------- BROKERS ----------
+// ---------- BROKERS ----------
+sections.brokers = async (page) => {
   console.log('Brokers');
   await navTo(page, 'Brokers');
   await sleep(700);
@@ -811,8 +978,10 @@ async function scrollAndShoot(page, base) {
     await shot(page, 'brokers_edit_modal_remuneration');
     await closeTopModal(page);
   }
+};
 
-  // ---------- FORECAST ----------
+// ---------- FORECAST ----------
+sections.forecast = async (page) => {
   console.log('Forecast');
   await navTo(page, 'Forecast');
   await sleep(800);
@@ -837,18 +1006,23 @@ async function scrollAndShoot(page, base) {
     });
     await sleep(500);
   }
+  if (await clickButton(page, '^cash-flow table$')) {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await tallShot(page, 'forecast_cashflow_table', 1100);
+    await clickButton(page, '^chart$');
+  }
   // Simulate drawdown: script a bear market into the deterministic projection
   // so the panel (assumptions per class, trough vs the undisturbed plan) and
   // the dented chart are both in the shot.
-  const clickButton = (text) =>
+  const clickStarting = (text) =>
     page.evaluate((text) => {
       const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith(text));
       if (btn) { btn.click(); return true; }
       return false;
     }, text);
-  if (await clickButton('⚡ Simulate drawdown')) {
+  if (await clickStarting('⚡ Simulate drawdown')) {
     await sleep(500);
-    if (await clickButton('Bear market')) {
+    if (await clickStarting('Bear market')) {
       await sleep(1500);
       await page.setViewport({ width: VIEW.width, height: 1300 });
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -858,9 +1032,9 @@ async function scrollAndShoot(page, base) {
       await sleep(300);
       // Toggle the scenario off and close the panel: the risky/failed shots
       // below are tuned on the undisturbed plan.
-      await clickButton('Bear market');
+      await clickStarting('Bear market');
       await sleep(400);
-      await clickButton('⚡ Simulate drawdown');
+      await clickStarting('⚡ Simulate drawdown');
       await sleep(600);
     } else {
       console.warn('  !! drawdown scenario "Bear market" not found');
@@ -908,8 +1082,10 @@ async function scrollAndShoot(page, base) {
       console.warn('  !! Monthly Expenses input not found');
     }
   }
+};
 
-  // ---------- PAC ----------
+// ---------- PAC ----------
+sections.pac = async (page) => {
   console.log('PAC');
   await navTo(page, 'PAC');
   await sleep(800);
@@ -978,8 +1154,10 @@ async function scrollAndShoot(page, base) {
     });
     await sleep(400);
   }
+};
 
-  // ---------- YNAB GOALS ----------
+// ---------- YNAB GOALS ----------
+sections.capex = async (page) => {
   console.log('Planned Capex');
   await navTo(page, 'Expense Planning');
   await sleep(500);
@@ -989,72 +1167,108 @@ async function scrollAndShoot(page, base) {
   });
   await sleep(800);
   await shot(page, 'ynab_goals');
-  // Edit an allocation pinned to an asset of the goal-matching portfolio:
-  // the dialog shows the covering asset and the row's € target.
+  await page.evaluate(() => document.querySelector('button[aria-label="Open setup of House Down Payment"]')?.click());
+  await sleep(700);
+  await tallShot(page, 'ynab_goal_setup', 1200);
+  // Its allocation pinned to an asset of the goal-matching portfolio: the
+  // dialog shows the covering asset and the row's € target.
   const pinOpened = await page.evaluate(() => {
-    const row = [...document.querySelectorAll('.goal-allocation-row')].find((r) =>
-      r.textContent.includes('Goal Ladder') && r.textContent.includes('›')
-    );
+    const row = [...document.querySelectorAll('.modal-content li')].find((r) => r.textContent.includes('Goal Ladder'));
     const btn = row?.querySelector('button[title="Edit"]');
-    if (btn) { btn.scrollIntoView({ block: 'center' }); btn.click(); return true; }
-    return false;
+    btn?.click();
+    return !!btn;
   });
-  if (pinOpened) {
-    await sleep(600);
-    await shot(page, 'ynab_goal_pin_modal');
-    await closeTopModal(page);
-  }
+  await sleep(600);
+  if (pinOpened) await shot(page, 'ynab_goal_pin_modal');
+  else console.warn('  !! no pinned allocation to edit');
+  await page.reload({ waitUntil: 'networkidle2' });
+};
 
-  // ---------- YNAB OFF-BUDGET ----------
-  // The mock YNAB key is fake, so the YNAB API is answered here: the accounts
-  // of the mock budgets (ids match the mock off-budget map and write guard).
-  // Every other YNAB call is refused, so a screenshot run never writes anything.
+// ---------- YNAB OFF-BUDGET ----------
+sections.writeback = async (page) => {
   console.log('YNAB Writeback');
-  const mockYnabAccounts = {
-    'mock-budget-id': [
-      { id: 'mock-acc-checking', name: 'Conto Corrente', type: 'checking', on_budget: true, balance: 12000000, cleared_balance: 12000000 },
-      { id: 'mock-acc-degiro', name: 'Degiro', type: 'otherAsset', on_budget: false, balance: 41515000, cleared_balance: 41515000, transfer_payee_id: 'pay-degiro' },
-      { id: 'mock-acc-directa', name: 'Directa', type: 'otherAsset', on_budget: false, balance: 92266500, cleared_balance: 92266500, transfer_payee_id: 'pay-directa' },
-      { id: 'mock-acc-goal-house', name: '🎯 House', type: 'otherAsset', on_budget: false, balance: 0, cleared_balance: 0, transfer_payee_id: 'pay-house' },
-      { id: 'mock-acc-goal-car', name: '🎯 New car', type: 'otherAsset', on_budget: false, balance: 0, cleared_balance: 0, transfer_payee_id: 'pay-car' },
-      { id: 'mock-acc-growth', name: '🏦 Main Strategy', type: 'otherAsset', on_budget: false, balance: 0, cleared_balance: 0, transfer_payee_id: 'pay-growth' },
-      { id: 'mock-acc-fondo', name: 'Fondo Pensione', type: 'otherAsset', on_budget: false, balance: 14200000, cleared_balance: 14200000, transfer_payee_id: 'pay-fondo' },
-    ],
-    'mock-budget-personal': [
-      { id: 'mock-acc-tr', name: 'Trade Republic', type: 'otherAsset', on_budget: false, balance: 18500000, cleared_balance: 18500000 },
-    ],
-  };
-  await page.setRequestInterception(true);
-  page.on('request', (req) => {
-    const url = req.url();
-    if (!url.startsWith('https://api.ynab.com/')) return req.continue();
-    const m = url.match(/\/budgets\/([^/]+)\/accounts$/);
-    if (req.method() === 'GET' && m && mockYnabAccounts[decodeURIComponent(m[1])]) {
-      return req.respond({
-        status: 200,
-        contentType: 'application/json',
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ data: { accounts: mockYnabAccounts[decodeURIComponent(m[1])] } }),
-      });
-    }
-    if (req.method() === 'OPTIONS') {
-      return req.respond({ status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' } });
-    }
-    return req.respond({ status: 401, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: '{"error":{"id":"401","name":"unauthorized","detail":"mock"}}' });
-  });
   await navTo(page, 'YNAB Writeback');
   await sleep(1500);
   await shot(page, 'ynab_offbudget');
 
-  // ---------- SETTINGS ----------
+  await page.setViewport(PHONE);
+  await sleep(700);
+  await scrollTo(page, 'accounts by purpose');
+  await shot(page, 'mobile_ynab_offbudget');
+  await page.setViewport(VIEW);
+  await sleep(500);
+
+  // The dialogs, one after the other as they would be used: migrate Directa
+  // (into the in-memory YNAB), ask for more on a goal, then let prices move.
+  const modalShot = async (name) => {
+    await page.setViewport({ ...VIEW, height: 1800 });
+    await sleep(500);
+    const modal = (await page.$$('.modal-content')).pop();
+    if (modal) {
+      await modal.screenshot({ path: path.join(OUT, `${name}.png`) });
+      console.log('  ->', `screenshots/${name}.png`);
+    } else console.warn(`  !! no dialog for ${name}`);
+    await page.setViewport(VIEW);
+  };
+  const editStored = async (edit, arg) => {
+    await page.evaluate(edit, arg);
+    await page.reload({ waitUntil: 'networkidle2' });
+    await navTo(page, 'YNAB Writeback');
+    await sleep(1500);
+  };
+  const opened = await page.evaluate(() => {
+    const card = [...document.querySelectorAll('.ytv-migration')].find((c) => c.textContent.includes('Directa'));
+    const btn = card?.querySelector('.ytv-migrate');
+    btn?.click();
+    return !!btn;
+  });
+  if (!opened) return console.warn('  !! Directa has nothing to migrate');
+  await sleep(700);
+  await modalShot('ynab_offbudget_migrate');
+  await page.evaluate(() => document.querySelector('.mgm-confirm input')?.click());
+  await clickButton(page, '^write to ynab', '.modal-content');
+  await sleep(1500);
+  await closeTopModal(page);
+
+  await editStored(() => {
+    const key = 'portfolio_ynab_goal_allocations';
+    const list = JSON.parse(localStorage.getItem(key));
+    list.find((a) => a.id === 'yga-3').amount = 9000;
+    localStorage.setItem(key, JSON.stringify(list));
+  });
+  if (await clickButton(page, '^reassign shares')) {
+    await page.evaluate(() => document.querySelector('.rsm-sug')?.click());
+    await sleep(500);
+    await modalShot('ynab_offbudget_reassign');
+    await closeTopModal(page);
+  }
+
+  await editStored((factor) => {
+    const market = JSON.parse(localStorage.getItem('portfolio_market_data'));
+    const history = JSON.parse(localStorage.getItem('portfolio_price_history'));
+    for (const [ticker, m] of Object.entries(market)) {
+      m.price = Math.round(m.price * factor * 100) / 100;
+      const last = history[ticker]?.points.at(-1);
+      if (last) last[1] = m.price;
+    }
+    localStorage.setItem('portfolio_market_data', JSON.stringify(market));
+    localStorage.setItem('portfolio_price_history', JSON.stringify(history));
+  }, 1.02);
+  if (await clickButton(page, '^revalue')) await modalShot('ynab_offbudget_revalue');
+};
+
+// ---------- SETTINGS ----------
+sections.settings = async (page) => {
   console.log('Settings');
   await navTo(page, 'General');
   await sleep(700);
-  await scrollAndShoot(page, 'settings');
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await sleep(400);
+  await shot(page, 'settings_bottom');
   // YNAB settings live on their own page under Settings › YNAB Integration.
   await navTo(page, 'YNAB Integration');
   await sleep(700);
-  await scrollAndShoot(page, 'settings_ynab');
+  await shot(page, 'settings_ynab_integration');
   // YNAB write guard card (accounts served by the interception above).
   const guardCard = await page.$('.ywg');
   if (guardCard) {
@@ -1116,7 +1330,7 @@ async function scrollAndShoot(page, base) {
       // Fill the free-text area with a sample promo list
       const ta = await page.$('textarea');
       if (ta) {
-        await ta.type('Promo di luglio: IE00B4L5Y983 (SWDA), IE00B3RBWM25 (VWRL)');
+        await ta.type('Promo del mese: IE00B4L5Y983 (SWDA), IE00B3RBWM25 (VWRL)');
         await sleep(300);
       }
       await shot(page, 'settings_free_buy_modal');
@@ -1150,14 +1364,18 @@ async function scrollAndShoot(page, base) {
     if (cancel) cancel.click();
   });
   await sleep(400);
+};
 
-  // ---------- DISCLAIMER ----------
+// ---------- DISCLAIMER ----------
+sections.disclaimer = async (page) => {
   console.log('Disclaimer');
   await navTo(page, 'Disclaimer');
   await sleep(700);
   await shot(page, 'disclaimer_page');
+};
 
-  // ---------- PRICE UPDATE MODAL ----------
+// ---------- PRICE UPDATE MODAL ----------
+sections.priceUpdate = async (page) => {
   console.log('Price Update');
   await navTo(page, 'Transactions');
   await sleep(700);
@@ -1202,16 +1420,26 @@ async function scrollAndShoot(page, base) {
     // Restore mock prices so later shots stay consistent with the demo dataset
     await loadMock(page);
   }
+};
 
-  // ---------- MOBILE (dense expandable rows) ----------
+// ---------- MOBILE (dense expandable rows) ----------
+sections.mobile = async (page) => {
   console.log('Mobile');
-  await page.setViewport({ width: 390, height: 844 });
+  await page.setViewport(PHONE);
+  await navTo(page, 'Home');
+  await sleep(1500);
+  await shot(page, 'mobile_home');
+  await navTo(page, 'Expense Planning');
+  await clickButton(page, '^capex');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await sleep(500);
+  await scrollTo(page, 'capex', '.ygl-totals');
+  await tallShot(page, 'mobile_ynab_goals', 1400);
   await navTo(page, 'Dashboard');
   await sleep(900);
   await shot(page, 'mobile_dashboard');
   await navTo(page, 'Transactions');
   await sleep(900);
-  await shot(page, 'mobile_transactions');
   // Scroll down to the dense history list and expand the first row
   await page.evaluate(() => {
     const h = [...document.querySelectorAll('h2, h3')].find((e) =>
@@ -1221,13 +1449,15 @@ async function scrollAndShoot(page, base) {
   });
   await sleep(500);
   await page.evaluate(() => {
-    const row = document.querySelector('tbody tr, .tx-row, [class*="dense"]');
+    const row = document.querySelector('.mrow button, .mrow-main, .mrow > *');
     if (row) row.click();
   });
   await sleep(500);
   await shot(page, 'mobile_transactions_expanded');
+};
 
-  // ---------- LOCK SCREEN (local encryption) ----------
+// ---------- LOCK SCREEN (local encryption) ----------
+sections.lock = async (page) => {
   // Last on purpose: once encryption is on, every load stops at the passphrase
   // prompt. The Puppeteer profile is throwaway, so nothing outlives the run.
   console.log('Lock screen');
@@ -1253,7 +1483,88 @@ async function scrollAndShoot(page, base) {
   } else {
     console.warn('  !! "Enable encryption" button not found');
   }
+};
 
-  await browser.close();
-  console.log('Done.');
-})();
+// ---------- HOME ----------
+sections.home = async (page) => {
+  console.log('Home');
+  await navTo(page, 'Home');
+  await sleep(2500);
+  await shot(page, 'home_top');
+  if (await scrollTo(page, '^spending$')) await shot(page, 'home_bottom');
+  if (await scrollTo(page, '^allocation and rebalancing')) await shot(page, 'home_rebalancing');
+};
+
+// ---------- OPERATIONS ----------
+sections.operations = async (page) => {
+  console.log('Operations');
+  await navTo(page, 'Operations');
+  await sleep(1500);
+  await tallShot(page, 'operations_page', 1300);
+  if (await clickButton(page, '^open plan')) {
+    await sleep(1500);
+    await tallShot(page, 'operations_investment_plan', 1300);
+    await closeTopModal(page);
+  }
+};
+
+// ---------- GOAL PYRAMID ----------
+sections.goalPyramid = async (page) => {
+  console.log('Goal Pyramid');
+  await navTo(page, 'Goal Pyramid');
+  await sleep(1500);
+  for (const [i, name] of ['goals', 'levels', 'steps'].entries()) {
+    await page.evaluate((i) => document.querySelectorAll('.wp-tabs button')[i]?.click(), i);
+    await sleep(1500);
+    await tallShot(page, `goal_pyramid_${name}`, 1200);
+  }
+};
+
+// Each group runs in a browser of its own, side by side with the others: the
+// sections of a group share one copy of the mock data, in this order.
+const GROUPS = [
+  ['home', 'operations', 'goalPyramid', 'dashboard', 'stats'],
+  ['fundRelocation', 'performance', 'expensePlanning', 'transactions', 'portfolios', 'portfolioPanels', 'goals', 'brokers'],
+  ['forecast', 'pac', 'capex', 'settings', 'disclaimer', 'writeback'],
+  // 'lock' stays last: once encryption is on, every load stops at the prompt.
+  ['mobile', 'priceUpdate', 'lock'],
+];
+
+async function runGroup(names) {
+  // PUPPETEER_NO_SANDBOX=1 when running as root (containers, CI).
+  const browser = await puppeteer.launch({
+    headless: 'new',
+    defaultViewport: VIEW,
+    args: process.env.PUPPETEER_NO_SANDBOX ? ['--no-sandbox'] : [],
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setViewport(VIEW);
+    await interceptYnab(page);
+    await page.goto(URL, { waitUntil: 'networkidle2' });
+    await sleep(800);
+    await loadMock(page);
+    for (const name of names) {
+      try {
+        await sections[name](page);
+      } catch (e) {
+        console.error(`  !! section "${name}" failed: ${e.message}`);
+        process.exitCode = 1;
+      }
+      await page.setViewport(VIEW);
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+// Section names on the command line run only those.
+const only = process.argv.slice(2);
+const unknown = only.filter((n) => !sections[n]);
+if (unknown.length) {
+  console.error(`Unknown section: ${unknown.join(', ')}. Known: ${Object.keys(sections).join(', ')}`);
+  process.exit(1);
+}
+const groups = GROUPS.map((g) => (only.length ? g.filter((n) => only.includes(n)) : g)).filter((g) => g.length);
+await Promise.all(groups.map(runGroup));
+console.log('Done.');

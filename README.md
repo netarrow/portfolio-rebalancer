@@ -40,11 +40,12 @@ Then open the app and go to **Settings → Load Mock Data** to populate a full d
 
 **Tech stack:** React 19 + TypeScript + Vite, Recharts & ApexCharts, SweetAlert2 · Node.js + Express + Socket.IO · Puppeteer + Cheerio for scraping · `localStorage` with optional AES-256-GCM Azure Blob sync · Docker + GitHub Actions.
 
-> All screenshots below are generated from the bundled mock dataset via `scripts/take_screenshots.js`. To regenerate them, serve the build on port 3002 and run the script (it answers the YNAB API itself with the mock accounts and never writes to YNAB):
+> All screenshots below are generated from the bundled mock dataset via `scripts/take_screenshots.js`. To regenerate them, serve the build on port 3002 and run the script (it answers the YNAB API itself, from memory, with the mock accounts: nothing ever reaches YNAB):
 >
 > ```bash
 > npm run build && NODE_ENV=production PORT=3002 npm start
-> node scripts/take_screenshots.js   # APP_URL to point elsewhere, PUPPETEER_NO_SANDBOX=1 when running as root
+> node scripts/take_screenshots.js   # all of them, about a minute; add section names (e.g. home stats) for some
+>                                    # APP_URL to point elsewhere, PUPPETEER_NO_SANDBOX=1 when running as root
 > ```
 >
 > The calculation engines have known-answer checks in `scripts/verify-*.ts`, e.g. the backup round trip:
@@ -54,15 +55,29 @@ Then open the app and go to **Settings → Load Mock Data** to populate a full d
 
 ## The app, page by page
 
+The menu follows the path of a decision: **Home** · **Decide** (Buckets, Portfolios) · **Plan** (Expense Planning, Goal Pyramid, PAC) · **Execute** (Operations, Capital Allocation) · **Analyze** (Stats, Performance) · **What-If** (Forecast) · **Data** (Transactions, Brokers) · **Dashboard** · **Settings** (General, YNAB Integration, YNAB Writeback) · **Disclaimer**.
+
 ### Home
 
 The first page to open: net worth, what is left to do, what is coming up, and where the money sits.
 
+![Home — net worth, quick actions, to do and coming up](screenshots/home_top.png)
+
+- **Net worth** — with its 1M / YTD / 1Y change and the 12-month line, as *Value* or as *Return*.
+- **Quick actions** — update prices, price history and broker cash, and sync the planned capex, each with when it last ran.
+- **To do** and **Coming up** — the first items of [Operations](#operations), and what falls due in the next 90 days.
+
 - **Allocation and rebalancing** — every portfolio against its own targets (asset by asset, a group as one row), with the orders that bring it back: *Buy only, cash now* invests the cash set on the portfolio, capped to what its brokers hold for it; *Buy only, to target* says how much money it takes to be on target without selling, and what to buy with it; *Full rebalance* sells and buys, net of tax and fees. The first and the last are the same orders **Operations** proposes. Portfolios with € targets show how much is funded and what is left to buy; they never sell. The card only shows: orders are recorded from Operations.
+
+![Home — allocation and rebalancing](screenshots/home_rebalancing.png)
+
+- **Spending**, **Cash & safety**, **Buckets** and **Parent / child groups** — the savings rate, how many months the cash lasts, the emergency fund, and how far buckets and groups are from their targets, each linking to its page.
+
+![Home — spending, cash, buckets and groups](screenshots/home_bottom.png)
 
 ### Dashboard
 
-The home hub: the financial summary, broker performance, allocation charts and per-portfolio rebalancing tables.
+The full detail behind the Home: the financial summary, broker performance, allocation and per-portfolio rebalancing tables.
 
 ![Dashboard summary cards](screenshots/dashboard_top.png)
 
@@ -73,18 +88,17 @@ The home hub: the financial summary, broker performance, allocation charts and p
 - **Liquidity** and **Net Worth** (holdings + cash).
 - **Realized Gains** and **Distributions** (dividends / coupons) — tap either to see the breakdown.
 
-![Broker performance & allocation](screenshots/dashboard_middle.png)
+![Broker performance & liquidity](screenshots/dashboard_middle.png)
 
 - **Broker Performance & Liquidity** — per-broker Total / Value / Cost / Return, plus available cash.
-- **Allocation Overview** — donut charts for portfolio share, broker share and asset class.
 
 ![Rebalancing tables](screenshots/dashboard_bottom.png)
 
 - **Per-portfolio rebalancing tables** — current vs target allocation with the explicit buy/sell amount needed to reach target, plus a **Buy Only** column that deploys new capital toward the target without selling (recurring savings plans live in [PAC](#pac), under Execute).
-- **Single / Merged / Group** — a portfolio with sub-portfolios gets a three-way switch. *Single* is one table per member; *Group* is the comparison matrix, one column per member; **Merged** folds the whole group into a single table, as if parent and children were one portfolio. Each member's targets are normalized and scaled by its share of the group (taken from the [Asset Allocation](#asset-allocation-global-rebalancing) parent/child ratio, e.g. *Core 80% / Bond Buffer 20%*), so as long as parent and children hold different assets one merged rebalance closes both things at once: each member's own internal allocation *and* the ratio between them. Orders are booked against whichever member actually holds the asset, and the confirm dialog shows the split before anything is written.
-- **∑ Aggregate** — every holding across every portfolio in one table: value, gain, actual weight and the value-weighted target the per-portfolio allocations add up to. It is a **readout, not a rebalancer** — a global order would have to be split across portfolios that answer to different goals, so acting happens in the per-portfolio tables above and, at goal level, in [Fund Relocation](#fund-relocation).
+- **Single / Merged / Group** — a portfolio with sub-portfolios gets a three-way switch. *Single* is one table per member; *Group* is the comparison matrix, one column per member; **Merged** folds the whole group into a single table, as if parent and children were one portfolio. Each member's targets are normalized and scaled by its share of the group (the [group ratio](#portfolios) set on the Portfolios page, e.g. *Core 80% / Bond Buffer 20%*), so as long as parent and children hold different assets one merged rebalance closes both things at once: each member's own internal allocation *and* the ratio between them. Orders are booked against whichever member actually holds the asset, and the confirm dialog shows the split before anything is written.
+- **∑ Aggregate** — every holding across every portfolio in one table: value, gain, actual weight and the value-weighted target the per-portfolio allocations add up to. It is a **readout, not a rebalancer** — a global order would have to be split across portfolios that answer to different goals, so acting happens in the per-portfolio tables above and, at goal level, in [Capital Allocation](#capital-allocation).
 - **Sell friction** — a full rebalance sizes its buys on the *net* proceeds of the sales it proposes: the sale commissions come out first, so the plan stays payable. Each table's **Broker** selector picks the portfolio's *broker di appoggio*: with one selected, every leg is priced against that broker's commission plan and checked against its available cash; left on *Multi broker* (for a portfolio spread across several) the per-ticker heuristic applies and no cash check is made.
-- **Goal matching** — a portfolio whose targets are set **in €** (see [Portfolios](#targets-in--goal-matching)) gets a different table: one row per target, ordered by **due date**, with what is held, the € target, the gap and what the **Liquidity** buys toward it. The nearest deadline is filled first; single bonds on the MOT are bought in **€1,000-nominal lots** (a lot the cash can't pay for doesn't block a cheaper row further down, and a gap under half a lot buys nothing); nothing is ever sold — a row above its target is only flagged *held*. *Exec Goal Buys* books the orders; virtual bonds are bought at price 1, i.e. the cash is parked on them. The demo's *Goal Ladder* shows a BTP funded to its house deposit, a 2029 rung partly funded before the cash runs out, and an overnight row still waiting:
+- **Goal matching** — a portfolio whose targets are set **in €** (see [Portfolios](#targets-in--goal-matching)) gets a different table: one row per target, ordered by **due date**, with what is held, the € target, the gap and what the **Liquidity** buys toward it. The nearest deadline is filled first; single bonds on the MOT are bought in **€1,000-nominal lots** (a lot the cash can't pay for doesn't block a cheaper row further down, and a gap under half a lot buys nothing); nothing is ever sold — a row above its target is only flagged *held*. *Exec Capex Buys* books the orders; virtual bonds are bought at price 1, i.e. the cash is parked on them. The demo's *Goal Ladder* shows a BTP funded to its house deposit, a 2029 rung partly funded before the cash runs out, and an overnight row still waiting:
 
 ![Goal matching table](screenshots/dashboard_goal_matching.png)
 
@@ -100,7 +114,7 @@ The home hub: the financial summary, broker performance, allocation charts and p
 
 A composition deep-dive across portfolios and macro exposure.
 
-![Stats — pyramid](screenshots/stats_top.png)
+![Stats — overview](screenshots/stats_top.png)
 ![Stats — macro allocation](screenshots/stats_middle.png)
 ![Stats — per portfolio](screenshots/stats_bottom.png)
 
@@ -124,7 +138,7 @@ The *By Portfolio* and *By Broker* tabs repeat the same breakdown one level down
 ![Stats — by portfolio, groups aggregated first](screenshots/stats_by_portfolio.png)
 ![Stats — by broker](screenshots/stats_by_broker.png)
 
-### Fund Relocation
+### Capital Allocation
 
 A what-if for moving money between buckets, with the friction included.
 
@@ -132,10 +146,12 @@ Portfolios here are logical containers over transactions, so relocating funds is
 
 Either end can be a **whole parent/child group** as well as a single portfolio — both are listed in the pickers. A group instruction is expanded into real per-member moves *before* it is queued, so the queue, the what-if and the ledger only ever hold portfolios that exist. The split is not arbitrary: money leaving is taken from whichever member is heaviest against the group ratio and money arriving goes to whichever is lightest, so moving between goals quietly closes the parent/child ratio instead of dragging it further off. Picking a group and one of its own members as the two ends is refused — it is the same money.
 
-![Fund Relocation — form and cost](screenshots/fund_relocation_top.png)
+![Capital Allocation — the bucket split and the portfolios in play](screenshots/fund_relocation_flows.png)
 
-- **Goal flows — the editable pyramid.** Drag the target bar to say where your wealth should sit across the goals; because each portfolio is attached to a goal, the answer is a list of **moves between whole portfolios** (out of the portfolios of the goals over target, into those of the goals under it), never a pick of assets inside them. Donors and receivers are matched largest-first so the plan uses as few round trips as possible, each goal is drained proportionally to what its portfolios hold, and any leg too small to be worth its friction is dropped and reported. A **parent/child group counts as one portfolio** for that split — the same unit the pyramid counts it as — and the amount landing on it is then shared across its members by the **configured parent/child ratio**, taken from whoever is heaviest against it and given to whoever is lightest, so closing a goal gap also closes the group's ratio instead of handing it its money in the proportion it is already wrong in. *Queue* hands the moves to the sequence below, where they get priced like any other — and the before/after pyramid at the bottom shows whether the split you dragged is worth what it costs to reach.
+- **Bucket flows — the editable pyramid.** Drag the target bar to say where your wealth should sit across the goals; because each portfolio is attached to a goal, the answer is a list of **moves between whole portfolios** (out of the portfolios of the goals over target, into those of the goals under it), never a pick of assets inside them. Donors and receivers are matched largest-first so the plan uses as few round trips as possible, each goal is drained proportionally to what its portfolios hold, and any leg too small to be worth its friction is dropped and reported. A **parent/child group counts as one portfolio** for that split — the same unit the pyramid counts it as — and the amount landing on it is then shared across its members by the **configured parent/child ratio**, taken from whoever is heaviest against it and given to whoever is lightest, so closing a goal gap also closes the group's ratio instead of handing it its money in the proportion it is already wrong in. *Queue* hands the moves to the sequence below, where they get priced like any other — and the before/after pyramid at the bottom shows whether the split you dragged is worth what it costs to reach.
 - **Portfolios in play — Move, Freeze or Skip.** Under the bar, each portfolio of the pyramid says how it takes part: **Move** joins the plan in full; **Freeze** still counts toward its goal but is never sold or bought (a bond ladder answering to its dated goals); **Skip** leaves the split altogether, so the percentages are recomputed without it. It is a planner setting for this page only — every other view keeps counting all of them. The pyramid also has a **Liquidity** level, the cash not earmarked to a portfolio, so a target can deploy idle cash (*deploying cash, nothing is sold*) as well as move money between goals. When a goal under target has only frozen or skipped portfolios, the page says so instead of leaving the gap silently. The targets and the states are saved, and travel with the backup and Azure sync.
+![Capital Allocation — one move, with its cost](screenshots/fund_relocation_top.png)
+
 - **Source and destination are the same kind of thing** — either a **portfolio** or **cash**. That one switch covers a divestment (portfolio → cash), an investment (cash → portfolio, so no sale and no tax) and the full round trip (portfolio → portfolio).
 - **Spend — money that simply stops being there.** The destination has a third option the source cannot have: *Spend*. Part of the cash is treated as **spent**, so it is no longer part of anything — net worth, liquidity, the macro split and the goal pyramid are all read without it. It is **never written to Transactions**: the ledger records positions, and a holiday or a new kitchen is not a position. That is the whole point of the endpoint — it exists to answer *what do my stats look like once this money is gone*, not to book it. Spend straight out of cash and nothing is sold and nothing is charged; spend more than the cash on hand and the same overdraft and minimum-liquidity warnings apply as anywhere else. Fund it out of a **portfolio** instead and the sale is priced in full (tax and fee included) and sized backwards from the amount you want to spend — the amount is exact, so the change whole shares leave behind stays in the account instead of being spent by accident, and it is reported. Net worth then falls by the spend **plus** the friction, and the before/after line names the two apart: friction is money paid to someone else, a spend is money you chose to use.
 - **The exact asset is optional on each side, independently.** Pin nothing and the solver picks: it sells whatever is most overweight against the source's targets — so a relocation leaves the source *closer* to its allocation, not skewed — and buys the destination's most underweight units, routing an allocation group's order to the same member the Dashboard's *Buy Only* column would. Pin one side to sell (or buy) only that ticker; pin both for a straight X → Y swap.
@@ -148,15 +164,15 @@ Either end can be a **whole parent/child group** as well as a single portfolio �
 
 - **Actions to perform, then "Mark as executed".** The queue is flattened into the steps you actually take, numbered across the whole chain and in the only order the money can travel in: *sell here → wire there → buy at the other end*. Confirming records the **sells and buys as transactions** and settles the broker balances the way the plan priced them — a sale credits its broker **net of the capital-gains tax and the fee**, each wire debits one broker and credits the other, a purchase debits what it costs including its fee. The wire is the one step that never reaches the ledger: nothing is bought, sold or earned by it. A move ending in a **spend** is listed but marked *simulated* and skipped whole — neither the spend nor the sale that would fund it is recorded, since committing half of it would leave the ledger disagreeing with the very what-if the move was made for. Liquidity is kept in the background from the plan's own figures, so re-align it by hand afterwards if your statement disagrees.
 
-![Fund Relocation — before / after](screenshots/fund_relocation_middle.png)
+![Capital Allocation — sells, wire and buys](screenshots/fund_relocation_middle.png)
 
 - **The Stats charts, drawn twice** — Asset Allocation, Invested vs Liquidity, Value by Portfolio and Value by Broker, each as it is now and as the plan would leave it, with the euro delta per slice under the pair. A category keeps its colour across the two pies, so a portfolio that changes rank is still easy to follow. The page counts what the Stats page counts: the family/illiquid/person scope chips apply here too.
 
-![Fund Relocation — the Stats charts before and after](screenshots/fund_relocation_charts.png)
+![Capital Allocation — the Stats charts before and after](screenshots/fund_relocation_charts.png)
 
 - **Macro allocation and the goal pyramid, side by side.** Both are measured with the same calculators the Stats page uses, so the "before" column is that page's own arithmetic rather than a second opinion — and the pyramid total, which is net worth, visibly shrinks by the tax and commissions.
 
-![Fund Relocation — the pyramid before and after](screenshots/fund_relocation_bottom.png)
+![Capital Allocation — the pyramid before and after](screenshots/fund_relocation_bottom.png)
 
 ### Performance
 
@@ -168,14 +184,12 @@ Historical net-worth and price charts, powered by the **daily price history** th
 - **An asset, by the position you hold** — by default an asset is measured as *My position*: the value of the units you hold, with buys and sells as cash flows, so TWR and MWR are the return you actually earned on it. *Unit price* shows the bare instrument instead, regardless of what you hold.
 - **Ranges** — 1M / 6M / 1Y / MAX.
 - **Value or Return** — *Value* is the euro line, *Return* the cumulative time-weighted return, which only gains and losses move: buying does not lift it. Net worth opens on *Value*; portfolios, groups, brokers and assets open on *Return*, since without its cash a portfolio goes up in value just because you bought something. The Home has the same switch on its net worth card, for the 1M / YTD / 1Y changes and the 12-month line; the last choice is remembered, and travels with the backup and Azure sync.
-- **Include liquidity** (net worth and brokers) — once brokers are linked to YNAB accounts, the chart counts the cash of **on-budget accounts**, and of off-budget ones **not used for a goal** (🎯 in [YNAB Off-budget](#ynab-off-budget)), with its **real balance of each day** rebuilt from the account's movements: a buy only turns cash into securities and the line stays flat. An off-budget account that holds securities too — a portfolio's, or a broker's not migrated yet — counts with today's cash carried back, since its movements are not only cash; once migrated, the movements since then are used. Cash on goal accounts and on brokers not linked is left out, and the checkbox says how much, so the last point can be lower than the Net Worth card. Cash belongs to its broker, so the family / person / illiquid chips add or remove it together with the broker's securities. Movements are read when you open this page or the Home (once a day), with *Update History* and with *Update liquidity*; one YNAB dates a few days off the trade is lined up with it. With no broker linked, today's cash is carried back as a constant, plus uninvested sale proceeds.
+- **Include liquidity** (net worth and brokers) — once brokers are linked to YNAB accounts, the chart counts the cash of **on-budget accounts**, and of off-budget ones **not used for a goal** (🎯 in [YNAB Writeback](#ynab-writeback)), with its **real balance of each day** rebuilt from the account's movements: a buy only turns cash into securities and the line stays flat. An off-budget account that holds securities too — a portfolio's, or a broker's not migrated yet — counts with today's cash carried back, since its movements are not only cash; once migrated, the movements since then are used. Cash on goal accounts and on brokers not linked is left out, and the checkbox says how much, so the last point can be lower than the Net Worth card. Cash belongs to its broker, so the family / person / illiquid chips add or remove it together with the broker's securities. Movements are read when you open this page or the Home (once a day), with *Update History* and with *Update liquidity*; one YNAB dates a few days off the trade is lined up with it. With no broker linked, today's cash is carried back as a constant, plus uninvested sale proceeds.
 - **Return toggle** — switch between **TWR** (Time-Weighted Return, strips out deposits/withdrawals), **MWR** (Money-Weighted Return, which on MAX matches the Dashboard's Total Appreciation) and **XIRR** — the annual internal rate of return on the dated flows: the starting value and the buys paid in, the sells (and, with *Total return* on, the coupons/dividends on their pay date) and the final value received, so each euro weighs for as long as it was invested. Over a range shorter than a year it says so, since a small gain compounds into a large yearly figure.
 - **Risk metrics** — flow-adjusted **annualised return**, **annualised volatility**, **Sharpe ratio** — both against a fixed risk-free rate you type in and against the **historical ECB deposit facility rate**, synced from the ECB Data Portal, so each period is judged against the rate in force at the time and only over the days actually invested — and **max drawdown**, all computed on the return stream net of deposits/withdrawals so a withdrawal never counts as a "loss".
 - **Distance from peak** — a dedicated row measuring the scope against its **high-water mark** instead of against the invested capital: how far below the peak it sits **right now**, the gain (**% and €, at today's capital**) still needed to get back, the **days under water** (and the longest such stretch), and the **max drawdown** with its peak → trough → recovery dates. Built on the same flow-adjusted index as the other risk metrics, so new money paid in never sets a fake peak and a disinvestment never digs a fake drawdown. A toggle opens the **underwater chart**, the whole curve of distance-from-peak over time.
 - **Purchases on the chart** — every buy is marked on the line (toggle *Show purchases*) and coloured by how far the asset's close was, that day, below its own **highest close of the previous 12 months**: *near the high* (less than 2% below), *on a dip* (2–10%) or *on a deep dip* (10% or more). Below the chart, how much money went into each of the three, the average discount and the list of the buys. It follows the selected scope and range. Instruments that only ever rise, like overnight-rate funds, always read as near the high: pick a portfolio or a single asset to leave them out. A buy with fewer than 90 days of prices before it is *not classified* — run **Update History** once to download the year before each first purchase.
 - **Caveat badges** flag where history isn't directly comparable — e.g. bonds held at *corso secco* (clean price, no accrued interest), monthly-NAV sources, or assets with no history yet.
-
-![Performance — risk metrics](screenshots/performance_risk_metrics.png)
 
 Distance from the high-water mark, with the underwater curve open:
 
@@ -189,26 +203,49 @@ Where the money went in, near the high or on a dip:
 
 ![Performance — purchase timing](screenshots/performance_purchases.png)
 
-### Summary
+### Expense Planning
 
-A rolling-year read of your YNAB spending, turned into a plain-language cash-flow narrative and a set of deterministic suggestions.
+What life costs and what it will cost: recurring spending (**Opex**) and planned, dated expenses (**Capex**), two tabs of one page, read from [YNAB](https://www.youneedabudget.com/).
 
-![Summary analysis](screenshots/summary_analysis_top.png)
+#### Recurring spending
 
-- **Cards** — income, consumption (structural + variable + compressible), investments, net savings and how much of the year's spending was drawn from **savings built in previous years** rather than from money assigned during the period.
-- **Yearly summary** — the same figures written out as sentences, including which sinking funds your income financed and what was covered by past savings.
-- **Suggestions** — rule-based, not predictive: protection fund = 6 months of recurring expenses, security bucket = goals due within 7 years, a warning ahead of each planned expense, and a flag for any category still unmapped.
+![Expense Planning — the year in figures](screenshots/summary_analysis_top.png)
 
-![Summary — suggestions](screenshots/summary_analysis_middle.png)
-
-- **Spending by macro category** — the year's outflows split into structural, variable, compressible, sinking funds and investments, each with its monthly average, its share of income and its top categories.
+- **Cards and ratios** — income, operating expenses (structural + variable + compressible), what is saved, and how much of the year's spending was drawn from **savings built in previous years**. As a 12-month total, a monthly average or a single month.
 - **Budget selector** — each YNAB budget keeps its own rolling-year history, so a family budget and a personal one are analysed separately.
+- **Spending by macro category** — the year's outflows split into structural, variable, compressible, sinking funds and investments, each with its monthly average, its share of income and its categories.
+- **Spending by decision** — the same money by *when* it was decided: in the past (a mortgage), now, or for the future.
 
-![Summary — per category](screenshots/summary_analysis_bottom.png)
+![Expense Planning — by macro category and by decision](screenshots/summary_analysis_middle.png)
 
-- **Macro mapping** — every YNAB category group is assigned a macro class, and individual categories can override their group (here *Restaurants & Takeaway* is compressible while the rest of *Monthly Expenses* is variable). Unmapped groups are called out so nothing silently drops out of the totals.
+- **Liquidity & coverage** — the **cash plan**: how much to keep for day-to-day spending, for the emergency fund and for the capex coming up, account by account, against what each account holds, and in which order to move or invest the rest. The months of operating cash and emergency fund are set here.
 
-![Summary — macro mapping](screenshots/summary_macro_mapping.png)
+![Expense Planning — liquidity and coverage](screenshots/summary_analysis_bottom.png)
+
+- **Category mapping** — every YNAB category group is assigned a macro class, a decision and the account its money sits on; a single category can override its group (here *Restaurants & Takeaway* is compressible while the rest of *Monthly Expenses* is variable). Unmapped groups are called out so nothing silently drops out of the totals.
+
+![Expense Planning — category mapping](screenshots/summary_macro_mapping.png)
+
+#### Planned capex
+
+The *Capex* tab: dated expenses, synced from a chosen YNAB category group ("Investment Goals" in the demo) or created here, each funded from one or more portfolios.
+
+![Planned capex](screenshots/ynab_goals.png)
+
+<img src="screenshots/mobile_ynab_goals.png" alt="Planned capex on a phone" width="300"> <img src="screenshots/ynab_goal_setup.png" alt="Setup of one capex" width="520">
+
+- The goals read as **one list**, a row per goal: its name with target and due date, the **cash** it holds in YNAB, what is **invested** for it and **where** (portfolio › asset), and the **progress** toward the target — a bar split into cash and investments, with what is still to go. A strip on top adds up targets, cash, invested and overall coverage.
+- On a phone each row becomes a compact block — name and setup button on top, the bar, cash and invested side by side, then where the money sits.
+- The list is split at the [Goal Pyramid](#goal-pyramid) horizon — **within 7 years** (by default), **beyond**, no date, paid or archived — nearest date first, each part with its targets and what is still to go. Every capex says how far it is (*in 8 months*, *in 3y 2m*, *overdue*), and its colour is stronger the closer its date.
+- **Setup** (the ⚙ button, or a click on the row) opens everything else about the goal: the full figures, monthly funding and its allocations, which are added, edited and removed there.
+- **Allocations** link portfolios, or a whole **parent/child group**, to a goal with an amount; **suggested monthly funding** is compared against YNAB's own monthly funding, with warnings when they drift apart.
+- An allocation on a **parent/child group** is one entry, and every page shares it over the members by what they hold today: a goal within the Goal Pyramid horizon takes cash and bonds maturing by its date first, then other bonds, then the rest, wherever they sit in the group; a goal further out, or with no date, takes a pro-rata part of each member. What is allocated to a single member comes first, then the group's goals by date. *Setup* shows the current split. Deleting the parent removes the allocation.
+- **The whole portfolio is for this capex** (or the whole group) needs no amount: the goal counts everything held there, cash included, and follows its value from then on — pension funds aside, since they cannot pay a goal. Amounts other goals have there in € come first and are left out. Only one goal at a time can take the whole of a portfolio. When it is worth more than the goal still needs, only what is needed is planned to be sold: the rest stays invested.
+- **A capex assigned to another portfolio needs no bond.** Bonds are searched only for what sits on the portfolios meant for capex: the ones with the GOAL role (*Portfolios → Security Buffer target*) or with [targets in €](#targets-in--goal-matching). What is allocated elsewhere — a growth portfolio, say — is paid by that portfolio: no *Bond search*, and the investment plan asks neither money nor bonds for that part, only for what is still uncovered. With no such portfolio set, every portfolio counts.
+- **Bonds are proposed from the horizon in**: a capex due beyond the [Goal Pyramid](#goal-pyramid) horizon (7 years by default) gets no *Bond search*, and the investment plan sets no money aside for it — that goes to growth — wherever it is assigned, in full or in part. Both start once its date comes within the horizon.
+- An allocation can also name its **covering asset** inside the portfolio. On a portfolio with [targets in €](#targets-in--goal-matching) that amount becomes the asset's target, so several goals can share one bond; the goal then counts as covered only by its share of what the asset actually holds (*€3,000 of €8,000*), not by the target itself.
+
+![Pinning a goal to a covering asset](screenshots/ynab_goal_pin_modal.png)
 
 ### Transactions
 
@@ -263,11 +300,11 @@ A small **€ / %** toggle on each header switches P&L, Realized, Total Fees, Di
 
 ### Portfolios
 
-Organise investments into distinct portfolios (e.g. *Main Strategy*, *Bond Allocation*, *Safety Net*), including nested parent/child portfolios.
+Organise investments into distinct portfolios (e.g. *Main Strategy*, *Bond Allocation*, *Safety Net*), including nested parent/child portfolios. A pension fund gets one of its own, so nothing ever proposes to sell it.
 
 ![Portfolios](screenshots/portfolios_page.png)
 
-**Parent/child groups** — a portfolio nested under another is not just a visual grouping: the two are read as **one portfolio** wherever that is the useful reading (Stats pyramid, Performance, Fund Relocation, Asset Allocation).
+**Parent/child groups** — a portfolio nested under another is not just a visual grouping: the two are read as **one portfolio** wherever that is the useful reading (Stats pyramid, Performance, Capital Allocation).
 
 A child is normally a **sleeve inside a core**, and it often carries a *different goal* than its parent — that is the point, not a mistake. The demo's *Bond Allocation* sits under the growth core on a **Security** goal: it holds a rolling aggregate bond ETF, which never matures, so it behaves like Security shaded toward Growth rather than either one cleanly. The group counts as one portfolio, so that value is counted at the parent's level in the pyramid and drawn there in a lighter tint of it (see *Stats*).
 
@@ -279,7 +316,7 @@ The **group ratio** — how the group splits internally between parent and child
 
 ![Group ratio dialog](screenshots/portfolio_group_ratio.png)
 
-The ratio drives the Dashboard's ⚖ *Portfolio rebalance* panel, the Merged allocation table, and how Asset Allocation splits the group's target across its members.
+The ratio drives the Dashboard's ⚖ *Portfolio rebalance* panel, the Merged allocation table, and the group moves proposed in Operations and Capital Allocation.
 
 Each portfolio has its own **target allocation**, edited from the *Manage allocations* dialog. Targets must total 100%.
 
@@ -318,46 +355,22 @@ A portfolio doesn't have to be a mix of weights. When it exists to pay for **dat
 ![Targets in €](screenshots/portfolio_amount_targets.png)
 
 - Every row — a ticker, a market group or a virtual bond — gets the **€ it must reach** (market value, i.e. quantity × price).
-- A row can be fed by **YNAB goals**: pin one or more goals to it from [YNAB Goals](#ynab-goals) and its target becomes their sum, due by the nearest goal date (a virtual bond with no goal falls back to its target maturity). Rows no goal is pinned to keep a manual amount.
+- A row can be fed by **YNAB goals**: pin one or more goals to it from [Planned capex](#planned-capex) and its target becomes their sum, due by the nearest goal date (a virtual bond with no goal falls back to its target maturity). Rows no goal is pinned to keep a manual amount.
 - Switching from % seeds each row with what its weight is worth today, so the switch itself plans no trade; switching back keeps the equivalent weights.
-- Everywhere else — charts, merged groups, Fund Relocation — the portfolio reads as the weights its € targets imply (each target over their sum), so nothing downstream has to know.
+- Everywhere else — charts, merged groups, Capital Allocation — the portfolio reads as the weights its € targets imply (each target over their sum), so nothing downstream has to know.
 
-### Asset Allocation (Global Rebalancing)
+#### Security Buffer target
 
-A top-down split of **total wealth** across portfolios — the complement to the per-portfolio drift on the Dashboard.
+How much of a growth group to hold in its *buffer* children. The less the levels below are covered — emergency fund under target, goals behind their saving plan — the higher the buffer; it comes down by itself as they fill. Each portfolio gets a **role** (emergency, goal, growth or excluded), which the [Goal Pyramid](#goal-pyramid) and the investment plan read too, and the result can be applied to the group ratio.
 
-![Global rebalancing — targets](screenshots/global_rebalancing_top.png)
-![Global rebalancing — deltas](screenshots/global_rebalancing_middle.png)
-![Global rebalancing — actions](screenshots/global_rebalancing_bottom.png)
+![Security Buffer target](screenshots/portfolio_security_buffer.png)
 
-A **parent/child group counts as one row**: this page decides how big a bucket of wealth should be, and a group is one bucket. Its members appear underneath in read-only sub-rows, with the € each would get derived from the group ratio set on the Portfolios page — so the split is visible here but only editable there.
-
-![Asset Allocation with a group row and its read-only members](screenshots/global_rebalancing_group_row.png)
-
-Each portfolio's (or group's) target can be:
-
-- **Fixed EUR** — an absolute amount.
-- **% of total** — a percentage of the eligible wealth.
-- **Locked** — counts toward the total but never moves.
-- **Excluded** — ignored entirely.
-
-There is no ratio setting here. Sharing one budget between portfolios is what a
-parent/child group is for, and its split is the ratio on the Portfolios page —
-so a proportion is stated in exactly one place.
-
-There is a dedicated **Liquidity Target** (broker cash) row, a **sustainability indicator**, and per-portfolio delta vs current value with suggested buy/sell actions.
-
-> **Upgrading from an earlier version.** Two things move on first load, once:
->
-> - the parent/child ratio used to be implied here, by whatever the members' individual targets normalised to. It is read and rewritten as a group ratio on the portfolios, with the members' rows folded into a single group target — the ratio you had is the ratio you keep;
-> - **Ratio Groups** are gone. A group with a stated budget is converted faithfully: a *Fixed EUR* group hands each member its share in euro, a *% of total* group hands each member its share of the percentage. A **Remainder** group stated no number of its own, so its members become **Locked** at their current value rather than being given an invented target — set one for them when you next open this page.
-
-### Goals
+### Buckets
 
 Define ordered goals — Growth, Protection, Security, Liquidity… — and attach portfolios to them. Goals drive the pyramid visualisations on the Stats and Dashboard pages.
 
-![Goals](screenshots/goals_page.png)
-![New goal](screenshots/goal_form_modal.png)
+![Buckets](screenshots/goals_page.png)
+![New bucket](screenshots/goal_form_modal.png)
 
 ### Brokers
 
@@ -366,7 +379,7 @@ Manage brokers, their commission model and their cash positions.
 ![Brokers](screenshots/brokers_page.png)
 
 - **Commission models** — fixed, or percentage with min/max.
-- **Transfer cost** — what this account charges to wire money **out** of it: free, a flat fee, or a percentage with an optional floor and ceiling. The fee belongs to the sender, so it is read from the account the money leaves — an everyday current account is a broker like any other here, with no commission plan and a SEPA fee on what it sends. The [YNAB funding plan](#funding-plan) prices every wire with it and checks the account can actually afford to send it.
+- **Transfer cost** — what this account charges to wire money **out** of it: free, a flat fee, or a percentage with an optional floor and ceiling. The fee belongs to the sender, so it is read from the account the money leaves — an everyday current account is a broker like any other here, with no commission plan and a SEPA fee on what it sends. The YNAB funding plan prices every wire with it and checks the account can actually afford to send it.
 - **Liquidity tracking** — available cash per broker, with an optional **minimum threshold** the forecast and rebalancer respect. New Buy/Sell transactions adjust the broker's cash automatically.
 - **Liquidity allocations** — earmark part of a broker's cash to specific portfolios.
 - **Cash remuneration** — a broker that pays interest on the cash parked there gets a gross **annual rate**, a **credit frequency** (daily, monthly, quarterly, every 6 months, yearly), the **day of the month** the interest lands on and the date it starts accruing from. Optionally only part of the liquidity is remunerated: *up to an amount* (the usual "remunerated up to €100,000" offer) or *a share of it*. A **withholding tax** (26% on Italian deposit interest, and what a new plan starts from) is taken off at source: only the net is credited, and only the net compounds — set it to 0 to be paid gross. Interest is ACT/365 on the remunerated slice, and the plan remembers what has already been credited so a period is never paid twice.
@@ -414,9 +427,16 @@ Risky and failed plans:
 
 *Plan → Goal Pyramid* ties the goals, the holdings that pay for them and the operations that follow into one plan. There is one list of goals: the planned capex read from YNAB and the ones created here sit side by side, and the Forecast, Expense Planning, the Security Buffer and the investment plan read them all. A goal created here has no YNAB category and is flagged *not linked* in both pages: a sync leaves it alone and nothing about it is written to YNAB, until it is linked to a category — then the two become one. Once an expense has been made, **Mark as paid** closes its goal: the plan stops asking for it, the Forecast stops charging it, its investments are free again and a sync does not bring it back. Operations asks when a goal looks paid (its YNAB category was spent, or its date has passed; for a cyclical capex only what was spent in the current cycle counts, so one already moved on to its next date is not asked about again); a cyclical capex is emptied instead and starts again, for a target N years after the payment, in the plan, in the Forecast and at the next sync too.
 
+![Goal Pyramid — goals](screenshots/goal_pyramid_goals.png)
+
 - **Goals** — the emergency fund, the goals within the horizon (7 years by default) and the ones beyond it, on a donut and a timeline. Each goal can carry a priority (essential / enhancement), how many years its date can slip and why it matters, and shows when it will be ready.
 - **Pyramid** — every holding sits on one level: **Protection** (emergency fund), **Security** (goals within the horizon, plus the psychological buffer of the Security Buffer target) or **Growth** (the rest). Holdings follow the role of their portfolio; what has no role waits in the **To place** tray, to be dragged onto a level, picked from its menu, or placed by *Sort for me*. Operating cash, pension funds and excluded portfolios stay outside.
+
+![Goal Pyramid — which holding pays for what](screenshots/goal_pyramid_levels.png)
+
 - **Stay on plan** — what to move now (a level holding more than it needs, money of a goal that is now close still on Growth, PAC feeding a level above the one to fill, goals behind their date) and where the monthly savings go, level by level and month by month.
+
+![Goal Pyramid — stay on plan](screenshots/goal_pyramid_steps.png)
 
 Inside a level, money goes first to the goals it is already allocated to, then to the others, nearest date first; a surplus only ever moves up. Monthly savings are read from Expense Planning (*Savings from income*, the average of its YNAB history), or from the active PAC without YNAB; only the horizon and the return of each level are set here. Moving a holding between levels changes the plan only: no transaction is recorded. Once the plan is in use, its operations also show in **Operations** and on the Home.
 
@@ -424,9 +444,15 @@ Inside a level, money goes first to the goals it is already allocated to, then t
 
 *Execute → Operations* is the one list of what is still to be done, each item with its action. What the Dashboard suggests is there too:
 
+![Operations — cash to invest and the to-do list](screenshots/operations_page.png)
+
 - **Cash you can invest** — at the top, broker by broker, the same figure as the Dashboard's *You can invest*, and how much of it the investment plan or another account already takes.
-- **Rebalance parent and children** — a group at least 1 point off the ratio set on the Portfolios page (due from 5 points): the *Sell + buy* moves between its members, and the new cash that would do it without selling. *Queue moves…* sends them to Fund Relocation, where tax and fees are priced; nothing is proposed while that queue holds moves.
+- **Rebalance parent and children** — a group at least 1 point off the ratio set on the Portfolios page (due from 5 points): the *Sell + buy* moves between its members, and the new cash that would do it without selling. *Queue moves…* sends them to Capital Allocation, where tax and fees are priced; nothing is proposed while that queue holds moves.
 - **Buy only, asset by asset** — every rebalance item lists its orders: quantity, asset, value and broker. When a portfolio has a *Liquidity* set but no cash allocated to it at a broker, its buys are still listed, and can be recorded once the cash is allocated.
+- **One investment plan** — the cash above, shared in order over protection, the capex within the horizon (nearest first, with the bond to buy for each) and growth. Every amount can be changed and the rest adapts; nothing is recorded until the orders are confirmed.
+- Items can be **snoozed**, disappear by themselves once done, and what was run from here stays listed under *Done*.
+
+![Operations — the investment plan](screenshots/operations_investment_plan.png)
 
 ### PAC
 
@@ -451,65 +477,14 @@ The plan form picks the asset from a dropdown that shows its **descriptive label
 
 - **Liquidity parking** — any leftover cash from whole-unit rounding is parked into the broker's existing **liquidity allocation** for that portfolio (the same mechanism used on the Brokers page), not left as an abstract number on the plan. With the *reuse* rounding rule it comes back as extra budget on the next installment (the *Carry-in used* line above).
 
-### YNAB
-
-Pull your [YNAB](https://www.youneedabudget.com/) budget category balances, say where each category's money should end up, and get back the two things that follow: **how much to wire to each broker** and **which orders to place**.
-
-![YNAB import](screenshots/ynab_import.png)
-
-- **Available** vs **budgeted this month** per category, grouped as YNAB groups them; search / filter, *mapped only*, *Sync now*.
-- Each category says where its money **starts** — the *From* account, a broker like any other — and where it ends up: an **asset** (its money becomes shares), a **whole portfolio** (see below), or a **broker's cash** (it stays liquid there). An asset mapping can also name the **broker** the order goes through and the **portfolio** it belongs to. Categories with no account of their own use the plan's default one, set once under *Wire from*.
-- Credentials and mappings stay on the device.
-
-#### Funding plan
-
-![YNAB funding plan](screenshots/ynab_funding_plan.png)
-
-Everything below is computed from data the app already holds — the category balances, the broker commission plans, the [free-buy promotions](#settings) of the month and the last known prices.
-
-- **Transfers to make**: one row per broker with what its orders and cash top-ups need, the cash it already holds — net of its **minimum liquidity** and of what *other* portfolios have earmarked — and the difference to wire, rounded up to the step you choose. A broker with enough cash reads *covered*.
-- **Purchases to execute**: categories pointing at the same ticker, broker and portfolio are merged into **one order**, so one commission is paid instead of one per category. Orders are sized in whole units, or in whole **€1,000 lots** for a single bond on the MOT, and the residue is reported rather than hidden.
-- **A whole portfolio as the destination** answers "this money is for the Main Strategy" without naming the instrument: the portfolio's own targets decide what to buy. A [percent-mode](#portfolios) portfolio spreads the money over its underweight rows, proportionally to each one's gap — the same buy-only distribution Asset Allocation and Fund Relocation use — while an [amount-mode](#targets-in--goal-matching) one fills its € targets **nearest due date first**, in whole bond lots. Nothing is ever sold, a row never receives more than its own gap, and the split hands over euro rather than share counts, so the only rounding is the commission-aware one downstream. Each slice then becomes an ordinary order: same commission, same lot sizing, same free-buy check, with its *Funded by* line naming the portfolio that split it.
-- **Commissions** are priced per order, on that order's own trade value — not on the plan's total — against the broker's own plan (flat, or percent with a floor and a cap). An ISIN covered by a **free-buy promotion** at that broker this month, and a broker with no commission plan at all, are both priced as **free** and labelled with which of the two it is. The headline shows what the free plans waived.
-- **Worth wiring a little more?** Each order says what it would take to fit **one more whole unit** (or one more bond lot) — commission included, recomputed at the larger size. *+€0.30 → 1 more* means thirty cents of extra wire buys another share instead of leaving the money idle.
-- **Where the money comes from**: every wire names the account it leaves, and is priced with **that** account's [transfer cost](#brokers) — the sender pays the bank, not the destination. A broker funded by two different accounts shows both legs with their own amounts and fees. A fee that eats more than the flag threshold of its wire is marked *costly wire*, the hint that one bigger transfer beats repeating small ones.
-- **Leaving your accounts** is the mirror image: per sending account, what goes out, what the bank charges, the free cash it holds (net of its minimum liquidity and of what it has earmarked) and what is left afterwards — flagged *short* when the plan asks for more than it has, before any money moves. *Register purchases* then moves both ends: the wire out of the sender with its fee, and into the broker that receives it.
-- Whether the fee comes **out of the category's money** (one share less is bought) or is an **extra outlay the wire has to cover** is a toggle — as is funding from *available* rather than *budgeted this month*, fractional instead of whole shares, and whether the cash already at the broker counts.
-- Orders that cannot be placed say why: no known price, no broker, no portfolio, or not enough money for one unit yet. A commission that eats more than a configurable share of the trade is flagged too.
-- **Register purchases** books the ready orders as real Buy transactions — free ones flagged as such — and moves the broker cash by the exact amounts: the wire in, the orders and their fees out. The YNAB side stays yours to record.
-- **Before / after**: below the plan, the same what-if [Fund Relocation](#fund-relocation) draws — net worth, invested, liquidity and cost basis, the macro allocation against its targets, the Stats pies (asset allocation, invested vs liquidity, by portfolio, by broker), value per portfolio and the goal pyramid — read once today and once on the state *Register* would leave. It is not a separate model: it applies the very commit Register writes, so it follows the *Also credit the wires* checkbox and leaves out the orders that are not ready. Two tables are specific to funding: **Assets bought**, with each asset's value and its weight in net worth before and after, and **Cash at each account**, where the wires land and leave — flagged when an account would go negative. The net-worth line splits the change into money arriving from accounts the app does not count, commissions and bank fees.
-
-![YNAB funding before / after](screenshots/ynab_funding_whatif.png)
-
-### YNAB Goals
-
-Sync a chosen "Investment Goals" YNAB category group and fund each goal from one or more portfolios.
-
-![YNAB goals](screenshots/ynab_goals.png)
-
-<img src="screenshots/mobile_ynab_goals.png" alt="YNAB goals on a phone" width="300"> <img src="screenshots/ynab_goal_setup.png" alt="Setup of one goal" width="520">
-
-- The goals read as **one list**, a row per goal: its name with target and due date, the **cash** it holds in YNAB, what is **invested** for it and **where** (portfolio › asset), and the **progress** toward the target — a bar split into cash and investments, with what is still to go. A strip on top adds up targets, cash, invested and overall coverage.
-- On a phone each row becomes a compact block — name and setup button on top, the bar, cash and invested side by side, then where the money sits.
-- The list is split at the [Goal Pyramid](#goal-pyramid) horizon — **within 7 years** (by default), **beyond**, no date, paid or archived — nearest date first, each part with its targets and what is still to go. Every capex says how far it is (*in 8 months*, *in 3y 2m*, *overdue*), and its colour is stronger the closer its date.
-- **Setup** (the ⚙ button, or a click on the row) opens everything else about the goal: the full figures, monthly funding and its allocations, which are added, edited and removed there.
-- **Allocations** link portfolios, or a whole **parent/child group**, to a goal with an amount; **suggested monthly funding** is compared against YNAB's own monthly funding, with warnings when they drift apart.
-- An allocation on a **parent/child group** is one entry, and every page shares it over the members by what they hold today: a goal within the Goal Pyramid horizon takes cash and bonds maturing by its date first, then other bonds, then the rest, wherever they sit in the group; a goal further out, or with no date, takes a pro-rata part of each member. What is allocated to a single member comes first, then the group's goals by date. *Setup* shows the current split. Deleting the parent removes the allocation.
-- **The whole portfolio is for this capex** (or the whole group) needs no amount: the goal counts everything held there, cash included, and follows its value from then on — pension funds aside, since they cannot pay a goal. Amounts other goals have there in € come first and are left out. Only one goal at a time can take the whole of a portfolio. When it is worth more than the goal still needs, only what is needed is planned to be sold: the rest stays invested.
-- **A capex assigned to another portfolio needs no bond.** Bonds are searched only for what sits on the portfolios meant for capex: the ones with the GOAL role (*Portfolios → Security Buffer target*) or with [targets in €](#targets-in--goal-matching). What is allocated elsewhere — a growth portfolio, say — is paid by that portfolio: no *Bond search*, and the investment plan asks neither money nor bonds for that part, only for what is still uncovered. With no such portfolio set, every portfolio counts.
-- **Bonds are proposed from the horizon in**: a capex due beyond the [Goal Pyramid](#goal-pyramid) horizon (7 years by default) gets no *Bond search*, and the investment plan sets no money aside for it — that goes to growth — wherever it is assigned, in full or in part. Both start once its date comes within the horizon.
-- An allocation can also name its **covering asset** inside the portfolio. On a portfolio with [targets in €](#targets-in--goal-matching) that amount becomes the asset's target, so several goals can share one bond; the goal then counts as covered only by its share of what the asset actually holds (*€3,000 of €8,000*), not by the target itself.
-
-![Pinning a goal to a covering asset](screenshots/ynab_goal_pin_modal.png)
-
-### YNAB Off-budget
+### YNAB Writeback
 
 How the investments read in YNAB by **purpose** rather than by broker: instead of one tracking account per broker ("Broker X Investments"), one per goal, one per portfolio and one for the cash a broker keeps off budget. The page previews the split, then **migrates one broker account at a time** — the only place the app ever writes to YNAB, always behind an explicit confirmation and inside the [write guard](#settings).
 
-![YNAB off-budget map](screenshots/ynab_offbudget.png)
+![YNAB Writeback](screenshots/ynab_offbudget.png)
 
 - **Accounts by purpose**, each with its expected balance:
-  - 🎯 one per [YNAB goal](#ynab-goals) — or category — covered by investments: its share of the holdings it is allocated to, split across the brokers that hold them;
+  - 🎯 one per [planned capex](#planned-capex) — or category — covered by investments: its share of the holdings it is allocated to, split across the brokers that hold them;
   - 🏦 one per portfolio, a **parent and its children merged** into one account: whatever no goal claims, long-term money included;
   - 🏛 the same for a portfolio held only at illiquid brokers (a pension fund), which simply stays where it is;
   - 💵 the cash of a broker that has **no on-budget account** — cash and securities sit together off budget today, and the cash stays there.
@@ -544,7 +519,7 @@ How the investments read in YNAB by **purpose** rather than by broker: instead o
 - **Write-back log**: every write the tool made, recorded before and after each step (so a migration interrupted halfway is still listed). **Roll back** deletes every transaction it created, both sides of each transfer, and releases its frozen shares — newest first: a write cannot be rolled back while a later one on the same accounts is still in place; the accounts it created stay in YNAB, empty, to close by hand — the API cannot delete accounts. The log travels with the backup and Azure sync.
 - **Write guard**: accounts can be linked only once [Settings](#settings) names the one budget allowed and ticks its off-budget accounts the tool may use. Until then — or while the active budget is another one — linking and migrating are locked. Every link, every write and every rollback is checked against the guard; on-budget accounts and anything left unticked (a house, a car, a loan) are never offered nor written.
 
-<img src="screenshots/mobile_ynab_offbudget.png" alt="YNAB off-budget map on a phone" width="300">
+<img src="screenshots/mobile_ynab_offbudget.png" alt="YNAB Writeback on a phone" width="300">
 
 ### Settings
 
@@ -559,7 +534,7 @@ The control room for data, sync, price refresh and integrations.
 
 ![Settings — price history](screenshots/settings_price_history.png)
 
-- **YNAB write guard** — inside the YNAB section: the one budget, and the off-budget (tracking) accounts of it, that the [YNAB Off-budget](#ynab-off-budget) page may link and any write-back may ever touch. Nothing chosen means nothing is allowed; on-budget accounts are never offered; changing the budget empties the list. The choice travels with the backup and Azure sync, so every device gets the same guard.
+- **YNAB write guard** — under *Settings → YNAB Integration*: the one budget, and the off-budget (tracking) accounts of it, that the [YNAB Writeback](#ynab-writeback) page may link and any write-back may ever touch. Nothing chosen means nothing is allowed; on-budget accounts are never offered; changing the budget empties the list. The choice travels with the backup and Azure sync, so every device gets the same guard.
 
 ![Settings — YNAB write guard](screenshots/settings_ynab_write_guard.png)
 
@@ -577,9 +552,11 @@ The saved lists are **broker-aware**: they pre-arm the free-buy toggle in the Da
 ![Settings — definitions & developer tools](screenshots/settings_bottom.png)
 
 - **People** — the members of your household. A broker marked *Personal* can be attributed to one of them, which is what powers the per-person counting-scope chips. Deleting a person leaves their brokers personal but unattributed, so nothing disappears from the totals.
-- **YNAB** — personal access token, budget selection, the "Investment Goals" category group and the **broker ↔ YNAB account** mapping used by *Update liquidity* on the Brokers page. Each broker picks its own **budget** and then an account inside it, so brokers can be split across several budgets of the same token; the budget saved at the top stays the primary one, the one category import, YNAB Goals and spending analysis read from. The relation is one-to-one *within a budget*: assigning an account that already backs another broker moves it, while the same account id in a different budget is a different account.
+![Settings — YNAB Integration](screenshots/settings_ynab_integration.png)
+
+- **YNAB** — personal access token, budget selection, the "Investment Goals" category group and the **broker ↔ YNAB account** mapping used by *Update liquidity* on the Brokers page. Each broker picks its own **budget** and then an account inside it, so brokers can be split across several budgets of the same token; the budget saved at the top stays the primary one, the one category import, planned capex and spending analysis read from. The relation is one-to-one *within a budget*: assigning an account that already backs another broker moves it, while the same account id in a different budget is a different account.
 - **Asset Registry & Settings** — asset classes/subclasses, custom labels, macro and goal targets.
-- **Developer Tools** — *Load Mock Data* (full feature coverage: portfolios and groups, targets in €, virtual bonds, PAC plans, people and scope, free-buy promos, a year of price history, and the YNAB side — budgets, category mappings, goals and their allocations, spending history, broker ↔ account mappings, the off-budget map with its write guard — plus Fund Relocation targets with a frozen portfolio) and the *Danger Zone* clear-all. The mock YNAB token is fake, so nothing ever reaches YNAB, and the write-back log starts empty.
+- **Developer Tools** — *Load Mock Data* (full feature coverage: portfolios and groups, a pension fund, targets in €, virtual bonds, PAC plans, people and scope, free-buy promos, a year of price history, and the YNAB side — budgets, category mappings, goals and their allocations, spending history, broker ↔ account mappings, the off-budget map with its write guard — plus Capital Allocation targets with a frozen portfolio) and the *Danger Zone* clear-all. The mock YNAB token is fake, so nothing ever reaches YNAB, and the write-back log starts empty.
 
 ![Load Mock Data confirm](screenshots/settings_mock_confirm.png)
 
@@ -601,19 +578,12 @@ Without a private-tier key, the update starts with the **public-tier notice** (t
 
 ### Mobile
 
-Every list view has a **dense expandable layout** on small screens — compact rows with the essentials (ticker, side, amount, fee, warnings), tap to expand. Wide tables are never left to horizontal scrolling, which would hide the column the page exists for: the *Fund Relocation* sell/buy tables become the same expandable rows, and its before/after tables become one line per item reading `before → after` with the change kept in view. The Dashboard's KPI cards pair up two per row instead of stacking ten deep, the before/after pies scale with the card, and no page scrolls sideways down to a 320px screen:
+Every list view has a **dense expandable layout** on small screens — compact rows with the essentials (ticker, side, amount, fee, warnings), tap to expand. Wide tables are never left to horizontal scrolling, which would hide the column the page exists for: the *Capital Allocation* sell/buy tables become the same expandable rows, and its before/after tables become one line per item reading `before → after` with the change kept in view. The Dashboard's KPI cards pair up two per row instead of stacking ten deep, the before/after pies scale with the card, and no page scrolls sideways down to a 320px screen:
 
 <p>
+  <img src="screenshots/mobile_home.png" width="30%" alt="Mobile home" />
   <img src="screenshots/mobile_dashboard.png" width="30%" alt="Mobile dashboard" />
-  <img src="screenshots/mobile_transactions.png" width="30%" alt="Mobile add transaction" />
   <img src="screenshots/mobile_transactions_expanded.png" width="30%" alt="Mobile dense transaction list" />
-</p>
-
-The [YNAB](#ynab) page follows the same rule. Its two tables are wider than a phone, and the mapping one is a *form*: left to scroll sideways it would hide the very dropdowns it exists for. On a phone each row becomes a card instead — the category name as its title, its figures as labelled lines, and the destination / broker / portfolio dropdowns full-width underneath, with the lines a row has nothing to say in simply left out. The funding plan does the same, so each broker's wire and each order reads top to bottom:
-
-<p>
-  <img src="screenshots/mobile_ynab_mappings.png" width="30%" alt="Mobile YNAB category mappings" />
-  <img src="screenshots/mobile_ynab_funding_plan.png" width="30%" alt="Mobile YNAB funding plan" />
 </p>
 
 ### Disclaimer
