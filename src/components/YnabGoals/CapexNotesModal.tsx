@@ -2,22 +2,32 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import { buildCapexNoteRows, type FreshCapexCategory } from '../../utils/ynabCapexNotes';
 import { checkYnabGuardBudget } from '../../utils/ynabWriteGuard';
+import { categoryTargetKind } from '../../utils/ynabCategoryTarget';
+import type { YnabCategoryTarget } from '../../types';
+import { formatCurrency, formatTargetDate } from './goalRows';
+import { useCapexCoverage } from './useCapexCoverage';
 
 interface Props {
-    /** Whether a capex wants the "[Invested]" postfix on its name. */
-    tagOf: (goalId: string) => boolean;
     onClose: () => void;
 }
+
+const describeTarget = (t: YnabCategoryTarget | null, iso: string): string =>
+    !t ? 'No target'
+        : categoryTargetKind(t) === 'monthly' ? `${formatCurrency(t.amount, iso)} a month`
+            : `${formatCurrency(t.amount, iso)}${t.date ? ` by ${formatTargetDate(t.date)}` : ', no date'}`;
 
 /**
  * Writes each capex target into its YNAB category note as a "[PRB] target: …
  * · due: …" line, the rest of the note kept, and keeps the "[Invested]"
  * postfix on the name while part of the capex is invested. Notes and names are
  * read again from YNAB when it opens: a line edited there since the last sync
- * is left alone, the sync takes it. YNAB's own goal fields are never written.
+ * is left alone, the sync takes it. The category's YNAB target becomes what is
+ * left to set aside by the capex date, so YNAB asks for the right monthly sum.
  */
-const CapexNotesModal: React.FC<Props> = ({ tagOf, onClose }) => {
+const CapexNotesModal: React.FC<Props> = ({ onClose }) => {
     const { ynabGoals, ynabConfig, ynabTrackingConfig, readCapexNotes, writeCapexNotes, ynabWriting } = usePortfolio();
+    const { coverage } = useCapexCoverage();
+    const iso = ynabConfig?.currencyIso || 'EUR';
     const [fresh, setFresh] = useState<Map<string, FreshCapexCategory> | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [confirmed, setConfirmed] = useState(false);
@@ -36,8 +46,8 @@ const CapexNotesModal: React.FC<Props> = ({ tagOf, onClose }) => {
     }, []);
 
     // Rows from the notes read on open: a written note is not proposed again.
-    const [frozen] = useState({ goals: ynabGoals, tagOf });
-    const rows = useMemo(() => fresh ? buildCapexNoteRows(frozen.goals, fresh, frozen.tagOf) : [], [fresh, frozen]);
+    const [frozen] = useState({ goals: ynabGoals, coverage });
+    const rows = useMemo(() => fresh ? buildCapexNoteRows(frozen.goals, fresh, frozen.coverage) : [], [fresh, frozen]);
     const toWrite = rows.filter(r => r.status === 'write');
     const guard = checkYnabGuardBudget(ynabTrackingConfig, ynabConfig?.budgetId);
 
@@ -63,7 +73,8 @@ const CapexNotesModal: React.FC<Props> = ({ tagOf, onClose }) => {
                 <p className="cnm-hint">
                     Each capex target goes into its category note as one <code>[PRB]</code> line; the rest of the note stays as it is.
                     The name gets <code>[Invested]</code> while part of the capex is invested and its cash does not cover it, and loses it once it does.
-                    YNAB's own goal is not touched. Edit the line in YNAB and the next sync takes it.
+                    Edit the line in YNAB and the next sync takes it.
+                    The category's YNAB target becomes what is left to set aside by the capex date, the invested part taken off: YNAB works out how much to assign each month.
                 </p>
 
                 {!fresh && !loadError && <p className="cnm-hint">Reading the notes from YNAB…</p>}
@@ -89,6 +100,23 @@ const CapexNotesModal: React.FC<Props> = ({ tagOf, onClose }) => {
                                         <span aria-hidden>→</span>
                                         <pre className="cnm-after">{r.after}</pre>
                                     </div>
+                                )}
+                                {r.targetAfter && (
+                                    <>
+                                        <div className="cnm-diff">
+                                            <pre className="cnm-before">{describeTarget(r.targetBefore?.target ?? null, iso)}</pre>
+                                            <span aria-hidden>→</span>
+                                            <pre className="cnm-after">
+                                                {r.targetAfter.amount === null ? 'No target: nothing left to set aside'
+                                                    : r.targetAfter.date ? `${formatCurrency(r.targetAfter.amount, iso)} by ${formatTargetDate(r.targetAfter.date)}`
+                                                        : `${formatCurrency(r.targetAfter.amount, iso)} a month`}
+                                            </pre>
+                                        </div>
+                                        {r.invested > 0.5 && <div className="cnm-hint">{formatCurrency(r.invested, iso)} already invested</div>}
+                                    </>
+                                )}
+                                {r.targetRecurring && (
+                                    <div className="cnm-block">Its YNAB target repeats: it is left as it is. Give it a single due date in YNAB, then sync, to have it adjusted here.</div>
                                 )}
                                 {r.noteEditedInYnab && (
                                     <div className="cnm-block">The [PRB] line was edited in YNAB: it is left as it is. Sync from YNAB to take it.</div>

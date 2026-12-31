@@ -12,7 +12,7 @@ import { computePortfolioInstalment, describePacOrders, isPortfolioPac } from '.
 import { computeBrokerAccrual } from './brokerRemuneration';
 import { brokerLiquidityStatus, realCashAllocations } from './brokerLiquidity';
 import { capexBondMatch, type CapexBondRules } from './capexBondMatch';
-import { capexNotesOutOfDate } from './ynabCapexNotes';
+import { capexNotesOutOfDate, type CapexCoverage } from './ynabCapexNotes';
 import { buildGoalFlowPlan, goalFlowMoveToRequest, LIQUIDITY_LEVEL_ID } from './goalFlows';
 import { groupRatioDrifts } from './groupRatioDrift';
 import { buildMergedPortfolioView } from './mergedPortfolioView';
@@ -363,7 +363,7 @@ export const detectCapex = (input: {
     allocations: YnabGoalAllocation[];
     assetSettings: AssetDefinition[];
     virtualBonds: VirtualBond[];
-    tagOf: (goalId: string) => boolean;
+    coverage: CapexCoverage;
     goalsGroupSet: boolean;
     /** The maturity ladder: a portfolio's bonds maturing in time and its cash already pay a capex. */
     ladder?: MaturityLadder;
@@ -372,11 +372,11 @@ export const detectCapex = (input: {
     now: Date;
 }): OperationTodo[] => {
     const out: OperationTodo[] = [];
-    const notes = input.goalsGroupSet ? capexNotesOutOfDate(input.goals, input.tagOf) : [];
+    const notes = input.goalsGroupSet ? capexNotesOutOfDate(input.goals, input.coverage, isoDay(input.now)) : [];
     if (notes.length > 0) out.push({
         key: 'capex-notes', kind: 'capex-notes', urgency: 'due',
         title: 'Update capex categories in YNAB',
-        detail: `${notes.length} categor${notes.length === 1 ? 'y' : 'ies'}: [PRB] target line or [Invested] postfix (${notes.slice(0, 3).map(g => g.name).join(', ')}${notes.length > 3 ? '…' : ''})`,
+        detail: `${notes.length} categor${notes.length === 1 ? 'y' : 'ies'}: target, [PRB] line or [Invested] postfix (${notes.slice(0, 3).map(g => g.name).join(', ')}${notes.length > 3 ? '…' : ''})`,
     });
     const today = isoDay(input.now);
     input.goals.filter(g => !g.archived).forEach(g => {

@@ -3,6 +3,7 @@ import { usePortfolio } from '../../context/PortfolioContext';
 import { buildReassignmentPreview, suggestReassignments, type ReassignmentPreview, type ReassignmentSuggestion } from '../../utils/ynabWriteBack';
 import type { TrackingPlan } from '../../utils/ynabTrackingPlan';
 import type { TrackingAccount } from './useTrackingPlan';
+import CapexNotesFollowUp from '../YnabGoals/CapexNotesFollowUp';
 
 interface Props {
     plan: TrackingPlan;
@@ -36,6 +37,9 @@ const CapexSyncModal: React.FC<Props> = ({ plan, accounts, loadAccounts, format,
     const [confirmed, setConfirmed] = useState(false);
     const [running, setRunning] = useState(false);
     const [results, setResults] = useState<StepResult[]>([]);
+    // Once moves are written, the categories (target included) follow.
+    const [followUp, setFollowUp] = useState(false);
+    const close = () => { if (results.length > 0) setFollowUp(true); else onClose(false); };
     const [excluded, setExcluded] = useState<Set<string>>(new Set());
 
     // Fresh balances every time it opens: the preview checks them.
@@ -103,8 +107,10 @@ const CapexSyncModal: React.FC<Props> = ({ plan, accounts, loadAccounts, format,
 
     const resultOf = (key: string) => results.find(r => r.key === key);
 
+    if (followUp) return <CapexNotesFollowUp onClose={() => onClose(true)} />;
+
     return (
-        <div className="modal-overlay" onClick={() => !running && !ynabWriting && onClose(results.length > 0)}>
+        <div className="modal-overlay" onClick={() => !running && !ynabWriting && close()}>
             <div className="modal-content csm" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Update YNAB Writeback">
                 <div className="csm-head">
                     <h3>Update YNAB Writeback</h3>
@@ -162,7 +168,7 @@ const CapexSyncModal: React.FC<Props> = ({ plan, accounts, loadAccounts, format,
                 )}
 
                 <div className="csm-actions">
-                    <button type="button" className="btn" onClick={() => onClose(results.length > 0)} disabled={running || ynabWriting}>
+                    <button type="button" className="btn" onClick={() => close()} disabled={running || ynabWriting}>
                         {done ? 'Close' : 'Cancel'}
                     </button>
                     {!done && (

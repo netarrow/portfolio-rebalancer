@@ -8,11 +8,10 @@ import {
     crossBrokerCash, detectPaidCapex, detectSinkingFunds, detectVirtualBonds, investableCash, visibleTodos, type InvestableCash, type OperationTodo,
 } from '../../utils/operationsQueue';
 import { paidHints } from '../../utils/paidGoals';
-import { pinnedAllocationCoverage } from '../../utils/goalAllocationCoverage';
-import { wantsInvestedTag } from '../../utils/ynabCapexNotes';
 import { buildRevaluationPreview, suggestReassignments } from '../../utils/ynabWriteBack';
 import { checkYnabGuardBudget } from '../../utils/ynabWriteGuard';
-import { buildGoalRow, formatCurrencyExact } from '../YnabGoals/goalRows';
+import { formatCurrencyExact } from '../YnabGoals/goalRows';
+import { useCapexCoverage } from '../YnabGoals/useCapexCoverage';
 import { capexBondPortfolioIds } from '../../utils/capexBondMatch';
 import { useTrackingPlan } from '../YnabTracking/useTrackingPlan';
 import { useMaturityLadder } from '../YnabGoals/useMaturityLadder';
@@ -77,16 +76,7 @@ export const useOperationsTodos = (now: Date) => {
         .filter(a => a.quantity > 0 && !isCashTicker(a.ticker) && !isVirtualBondTicker(a.ticker)).map(a => a.ticker),
     [transactions, effectiveAssetSettings, marketData]);
 
-    const pinnedCoverage = useMemo(() => pinnedAllocationCoverage({
-        portfolios, transactions, assetSettings: effectiveAssetSettings, marketData,
-        allocations: ynabGoalAllocations, goals: ynabGoals, virtualBonds,
-    }), [portfolios, transactions, effectiveAssetSettings, marketData, ynabGoalAllocations, ynabGoals, virtualBonds]);
-    const tagOf = useMemo(() => {
-        const wants = new Map(ynabGoals.map(g => [g.id, wantsInvestedTag(buildGoalRow(
-            g, ynabGoalAllocations.filter(a => a.ynabGoalId === g.id), a => pinnedCoverage.get(a.id) ?? a.amount,
-        ))]));
-        return (id: string) => wants.get(id) ?? false;
-    }, [ynabGoals, ynabGoalAllocations, pinnedCoverage]);
+    const { coverage } = useCapexCoverage();
 
     // YNAB Writeback: accounts are read on demand, only when the Writeback is in use.
     const writebackInUse = ynabMigratedBrokerIds.length > 0;
@@ -130,7 +120,7 @@ export const useOperationsTodos = (now: Date) => {
             ...detectVirtualBonds({ virtualBonds, transactions }),
             ...detectCapex({
                 goals: ynabGoals, allocations: ynabGoalAllocations, assetSettings: effectiveAssetSettings, virtualBonds,
-                tagOf, goalsGroupSet: !!ynabConfig?.goalsGroupId, ladder, now,
+                coverage, goalsGroupSet: !!ynabConfig?.goalsGroupId, ladder, now,
                 bondRules: { portfolioIds: capexBondPortfolioIds(portfolios, roles), horizonYears },
             }),
             ...detectSyncs({
@@ -165,11 +155,11 @@ export const useOperationsTodos = (now: Date) => {
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [cashPlan, wealth, ynabSpendingHistoryByBudget, investment.plan, sinking, pacPlans, pacExecutions, priceTickers, marketData, brokers, ynabAccountMappings, operations, portfolios, scopedTransactions,
-        effectiveAssetSettings, scopedBrokers, virtualBonds, transactions, ynabGoals, ynabGoalAllocations, tagOf, ynabConfig,
+        effectiveAssetSettings, scopedBrokers, virtualBonds, transactions, ynabGoals, ynabGoalAllocations, coverage, ynabConfig,
         azureConfig, reserveAllocatedCash, assetSettings, goals, goalModeTargets, goalFlowPortfolioStates, relocationQueue, ladder,
         heldTickers, priceHistory, freeCommissionPeriods, tracking.accounts, tracking.plan, guard.ok, writebackInUse, ynabTrackingConfig, ynabWriteLog, roles, horizonYears, now]);
 
     const todos = useMemo(() => visibleTodos(detected, operations, now), [detected, operations, now]);
 
-    return { detected, investable, todos, priceTickers, heldTickers, tagOf, tracking, ladder, investment, writebackInUse, reserveAllocatedCash };
+    return { detected, investable, todos, priceTickers, heldTickers, tracking, ladder, investment, writebackInUse, reserveAllocatedCash };
 };

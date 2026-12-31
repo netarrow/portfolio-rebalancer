@@ -1,4 +1,5 @@
-import type { YnabGoal } from '../types';
+import type { YnabCategoryTargetState, YnabCategoryTargetWrite, YnabGoal } from '../types';
+import { categoryTargetKind, wantedCategoryTarget } from './ynabCategoryTarget';
 import { formatPrbLine, parsePrbLine, upsertPrbLine, withInvestedTag, type PrbLine } from './ynabGoalParser';
 
 /**
@@ -6,9 +7,21 @@ import { formatPrbLine, parsePrbLine, upsertPrbLine, withInvestedTag, type PrbLi
  *  - in its note, the [PRB] line with the target set in the tool. A line
  *    edited in YNAB wins: it is not overwritten, the next sync takes it;
  *  - on its name, the "[Invested]" postfix while part of the capex is
- *    invested and its YNAB cash alone does not cover it.
+ *    invested and its YNAB cash alone does not cover it;
+ *  - in its YNAB target, what is left to set aside in cash by its date, the
+ *    invested part taken off (see utils/ynabCategoryTarget). Only next to an
+ *    up-to-date [PRB] line: without it the next sync would read what is left
+ *    as the whole cost of the capex.
  */
-export type CapexNoteStatus = 'write' | 'changed-in-ynab' | 'missing';
+export type CapexNoteStatus = 'write' | 'changed-in-ynab' | 'recurring-target' | 'missing';
+
+/** How each capex is held today. */
+export interface CapexCoverage {
+    /** Wants the "[Invested]" postfix. */
+    tagOf: (goalId: string) => boolean;
+    /** What is invested for it, €. */
+    investedOf: (goalId: string) => number;
+}
 
 export interface CapexNoteRow {
     goalId: string;
@@ -21,6 +34,13 @@ export interface CapexNoteRow {
     nameAfter: string | null;
     /** The [PRB] line was edited in YNAB since the last sync. */
     noteEditedInYnab: boolean;
+    /** The YNAB target now (absent = not read), and what it becomes; null = left as it is. */
+    targetBefore?: YnabCategoryTargetState;
+    targetAfter: YnabCategoryTargetWrite | null;
+    /** It repeats in a way the tool cannot adjust: left to be changed in YNAB. */
+    targetRecurring: boolean;
+    /** What is invested, taken off the target. */
+    invested: number;
     status: CapexNoteStatus;
 }
 
@@ -28,6 +48,7 @@ export interface CapexNoteRow {
 export interface FreshCapexCategory {
     note: string | null;
     rawName: string;
+    targetState?: YnabCategoryTargetState;
 }
 
 /** Wants the "[Invested]" postfix: partly invested, and cash alone falls short. */
@@ -41,14 +62,20 @@ const goalPrb = (g: YnabGoal): PrbLine => ({ amount: g.targetAmount ?? null, dat
 
 const hasTarget = (g: YnabGoal) => g.targetAmount != null || !!g.targetDate;
 
+const localToday = () => new Date().toLocaleDateString('sv-SE');
+
+const targetChange = (g: YnabGoal, state: YnabCategoryTargetState | undefined, coverage: CapexCoverage, today: string) =>
+    state ? wantedCategoryTarget(g, state.target, coverage.investedOf(g.id), state, today) : null;
+
 /** Capex of the goals group, still active. */
 const candidates = (goals: YnabGoal[]) => goals.filter(g => !g.archived && g.origin !== 'category' && g.origin !== 'tool');
 
 /** What the stored notes and names say is out of date: no reading of YNAB needed. */
-export const capexNotesOutOfDate = (goals: YnabGoal[], tagOf: (goalId: string) => boolean): YnabGoal[] =>
+export const capexNotesOutOfDate = (goals: YnabGoal[], coverage: CapexCoverage, today: string = localToday()): YnabGoal[] =>
     candidates(goals).filter(g =>
         (hasTarget(g) && !samePrb(parsePrbLine(g.ynabNote), goalPrb(g)))
-        || !!g.ynabInvestedTag !== tagOf(g.id));
+        || !!g.ynabInvestedTag !== coverage.tagOf(g.id)
+        || targetChange(g, g.ynabTargetState, coverage, today) !== null);
 
 /**
  * What to write, from the categories just read from YNAB (absent = the
@@ -57,13 +84,14 @@ export const capexNotesOutOfDate = (goals: YnabGoal[], tagOf: (goalId: string) =
 export const buildCapexNoteRows = (
     goals: YnabGoal[],
     fresh: Map<string, FreshCapexCategory>,
-    tagOf: (goalId: string) => boolean,
+    coverage: CapexCoverage,
+    today: string = localToday(),
 ): CapexNoteRow[] =>
     candidates(goals).flatMap((g): CapexNoteRow[] => {
         const cat = fresh.get(g.id);
         if (!cat) {
-            const touches = hasTarget(g) || tagOf(g.id);
-            return touches ? [{ goalId: g.id, name: g.name, before: g.ynabNote ?? null, after: null, nameBefore: g.name, nameAfter: null, noteEditedInYnab: false, status: 'missing' }] : [];
+            const touches = hasTarget(g) || coverage.tagOf(g.id);
+            return touches ? [{ goalId: g.id, name: g.name, before: g.ynabNote ?? null, after: null, nameBefore: g.name, nameAfter: null, noteEditedInYnab: false, targetAfter: null, targetRecurring: false, invested: coverage.investedOf(g.id), status: 'missing' }] : [];
         }
         const before = cat.note;
         const now = parsePrbLine(before);
@@ -74,9 +102,13 @@ export const buildCapexNoteRows = (
             if (now && !samePrb(now, parsePrbLine(g.ynabNote))) noteEditedInYnab = true;
             else after = upsertPrbLine(before, formatPrbLine(target.amount, target.date));
         }
-        const wanted = withInvestedTag(cat.rawName, tagOf(g.id));
+        const wanted = withInvestedTag(cat.rawName, coverage.tagOf(g.id));
         const nameAfter = wanted !== cat.rawName ? wanted : null;
-        if (after === null && nameAfter === null && !noteEditedInYnab) return [];
-        const status: CapexNoteStatus = after !== null || nameAfter !== null ? 'write' : 'changed-in-ynab';
-        return [{ goalId: g.id, name: g.name, before, after, nameBefore: cat.rawName, nameAfter, noteEditedInYnab, status }];
+        const targetAfter = noteEditedInYnab ? null : targetChange(g, cat.targetState, coverage, today);
+        const targetRecurring = !noteEditedInYnab && g.targetAmount != null && !!g.targetDate
+            && categoryTargetKind(cat.targetState?.target ?? null) === 'other';
+        const writes = after !== null || nameAfter !== null || targetAfter !== null;
+        if (!writes && !noteEditedInYnab && !targetRecurring) return [];
+        const status: CapexNoteStatus = writes ? 'write' : noteEditedInYnab ? 'changed-in-ynab' : 'recurring-target';
+        return [{ goalId: g.id, name: g.name, before, after, nameBefore: cat.rawName, nameAfter, noteEditedInYnab, targetBefore: cat.targetState, targetAfter, targetRecurring, invested: coverage.investedOf(g.id), status }];
     });

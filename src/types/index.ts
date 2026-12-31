@@ -442,7 +442,7 @@ export interface YnabWriteLogEntry {
   // 'revaluation' books the P/L since the last one and updates the latent tax.
   // 'release' writes nothing to YNAB: it only drops frozen shares whose
   // holding is gone, so they cannot come back on a later purchase.
-  // 'note' rewrites the [PRB] target line in capex category notes.
+  // 'note' rewrites capex categories: [PRB] target line, name postfix, target.
   kind: 'migration' | 'reassignment' | 'revaluation' | 'release' | 'note';
   budgetId: string;
   brokerId: string;              // the migrated broker; '' for a reassignment
@@ -461,7 +461,7 @@ export interface YnabWriteLogEntry {
 }
 
 // One capex category the Writeback rewrote: its note ([PRB] line), its name
-// ([Invested] postfix), or both. Only the fields it changed are set.
+// ([Invested] postfix), its target. Only the fields it changed are set.
 export interface YnabWriteLogNote {
   categoryId: string;
   categoryName: string;
@@ -469,6 +469,8 @@ export interface YnabWriteLogNote {
   note?: string;
   previousName?: string;
   name?: string;
+  previousTarget?: YnabCategoryTarget | null;
+  target?: YnabCategoryTargetWrite;
 }
 
 // One movement of a goal's share of one holding, in units. The stored list is a
@@ -536,6 +538,29 @@ export interface BrokerAccrual {
   withholdingPercent: number;
 }
 
+// A category's own target in YNAB (its goal_* fields), amounts in €.
+export interface YnabCategoryTarget {
+  type: string;                  // 'TB' | 'TBD' | 'MF' | 'NEED' | 'DEBT'
+  amount: number;
+  date?: string;                 // 'YYYY-MM-DD'
+  cadence?: number;              // 0 or absent = it does not repeat
+  cadenceFrequency?: number;
+  needsWholeAmount?: boolean;    // NEED: "set aside another" (true) or "refill up to"
+}
+
+// What the tool writes there: null removes the target, no `date` leaves it as it is.
+export interface YnabCategoryTargetWrite {
+  amount: number | null;
+  date?: string;
+}
+
+// The target as last read, with the category's cash then (€).
+export interface YnabCategoryTargetState {
+  target: YnabCategoryTarget | null;
+  balance: number;
+  assigned: number;
+}
+
 export interface YnabCategory {
   id: string;
   groupId: string;
@@ -560,6 +585,8 @@ export interface YnabCategory {
   // YNAB goal cadence: 0 = one-off target by date, 1+ = recurring (monthly,
   // weekly, yearly…). Tells a one-time NEED target apart from a repeating one.
   goalCadence?: number;
+  // The whole target, as read by the capex sync; null = the category has none.
+  target?: YnabCategoryTarget | null;
   activityMilliunits?: number;
 }
 
@@ -608,6 +635,8 @@ export interface YnabGoal {
   ynabNote?: string;
   // The category name in YNAB carries the "[Invested]" postfix.
   ynabInvestedTag?: boolean;
+  // The category's own target in YNAB; absent = not read yet.
+  ynabTargetState?: YnabCategoryTargetState;
   // Day it was paid ('YYYY-MM-DD'), always with `archived`: a sync leaves it
   // closed. What was invested for it is kept to undo. See utils/paidGoals.
   paidAt?: string;
@@ -666,6 +695,7 @@ export interface YnabGoalSyncCandidate {
   rawNote: string | null;
   // The YNAB name carries the "[Invested]" postfix.
   investedTag?: boolean;
+  targetState?: YnabCategoryTargetState;
   // Values that will be applied: the name/note parse when it found something,
   // otherwise YNAB's own goal target, otherwise the value already stored in
   // YNAB Goals. Editable in the sync modal before confirming.

@@ -140,6 +140,7 @@ export function mergeYnabGoalsFromCandidates(
             ...(staysPaid(existing, c.parsedDate) ? { archived: true, paidAt: existing!.paidAt, releasedAllocations: existing!.releasedAllocations, releasedExpense: existing!.releasedExpense } : {}),
             ...(c.rawNote ? { ynabNote: c.rawNote } : {}),
             ...(c.investedTag ? { ynabInvestedTag: true } : {}),
+            ...(c.targetState ? { ynabTargetState: c.targetState } : {}),
             // Set in the tool only: a sync from YNAB must not lose it.
             ...(existing?.cycle ? { cycle: existing.cycle } : {}),
             ...(existing?.lastPayment ? { lastPayment: existing.lastPayment } : {}),

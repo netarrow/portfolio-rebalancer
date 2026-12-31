@@ -3,7 +3,7 @@
 // and proposed for writing only when YNAB did not edit it since the last sync.
 // Run with: npx esbuild scripts/verify-capex-notes.ts --bundle --format=esm --platform=node | node --input-type=module
 import { formatPrbLine, parseGoalDescriptor, parsePrbLine, stripInvestedTag, upsertPrbLine, withInvestedTag } from '../src/utils/ynabGoalParser';
-import { buildCapexNoteRows, capexNotesOutOfDate, wantsInvestedTag, type FreshCapexCategory } from '../src/utils/ynabCapexNotes';
+import { buildCapexNoteRows, capexNotesOutOfDate, wantsInvestedTag, type CapexCoverage, type FreshCapexCategory } from '../src/utils/ynabCapexNotes';
 import type { YnabGoal } from '../src/types';
 
 const check = (label: string, actual: unknown, expected: unknown) => {
@@ -40,7 +40,8 @@ const goals = [
     goal('F', 400, undefined, undefined, { origin: 'category' }),
     goal('G', undefined, undefined),
 ];
-const noTag = () => false;
+const tagged = (tagOf: (id: string) => boolean): CapexCoverage => ({ tagOf, investedOf: () => 0 });
+const noTag = tagged(() => false);
 check('out of date from stored notes', capexNotesOutOfDate(goals, noTag).map(g => g.id), ['A', 'C']);
 
 const fc = (note: string | null, rawName = 'x'): FreshCapexCategory => ({ note, rawName });
@@ -70,13 +71,13 @@ check('wants: nothing invested', wantsInvestedTag({ invested: 0, cash: 100, targ
 check('wants: invested, no target', wantsInvestedTag({ invested: 300, cash: 0, target: 0 }), true);
 
 const inLine = goal('K', 500, '2030-01-31', '[PRB] target: 500€ · due: 2030-01-31');
-const tagK = (id: string) => id === 'K';
+const tagK = tagged(id => id === 'K');
 check('tag wanted: out of date', capexNotesOutOfDate([inLine], tagK).map(g => g.id), ['K']);
 check('tag stored: in line', capexNotesOutOfDate([{ ...inLine, ynabInvestedTag: true }], tagK).length, 0);
 const kRows = buildCapexNoteRows([inLine], new Map([['K', fc('[PRB] target: 500€ · due: 2030-01-31', 'Bike')]]), tagK);
 check('name only', kRows.map(r => [r.status, r.after, r.nameBefore, r.nameAfter]), [['write', null, 'Bike', 'Bike [Invested]']]);
 const untag = buildCapexNoteRows([{ ...inLine, ynabInvestedTag: true }], new Map([['K', fc('[PRB] target: 500€ · due: 2030-01-31', 'Bike [Invested]')]]), noTag);
 check('removed once covered', untag.map(r => r.nameAfter), ['Bike']);
-const both = buildCapexNoteRows([goal('D', 700, '2028-10-31', '[PRB] target: 700€ · due: 2028-10-31')], new Map([['D', fc('[PRB] target: 750€ · due: 2028-10-31', 'D')]]), () => true);
+const both = buildCapexNoteRows([goal('D', 700, '2028-10-31', '[PRB] target: 700€ · due: 2028-10-31')], new Map([['D', fc('[PRB] target: 750€ · due: 2028-10-31', 'D')]]), tagged(() => true));
 check('note edited in YNAB, name still written', both.map(r => [r.status, r.after, r.nameAfter, r.noteEditedInYnab]), [['write', null, 'D [Invested]', true]]);
 console.log('all capex note checks passed');

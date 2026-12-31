@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
 import type { YnabCategoryGroupSummary, YnabGoalAllocation } from '../../types';
 import { isVirtualBondTicker, getVirtualBondId } from '../../types';
-import { pinnedAllocationCoverage } from '../../utils/goalAllocationCoverage';
 import GoalSetupModal from './GoalSetupModal';
 import CapexBondModal from './CapexBondModal';
 import { capexBondMatch, capexBondPortfolioIds, type CapexBondMatch } from '../../utils/capexBondMatch';
@@ -10,7 +9,7 @@ import { suggestReassignments } from '../../utils/ynabWriteBack';
 import { useTrackingPlan } from '../YnabTracking/useTrackingPlan';
 import CapexSyncModal from '../YnabTracking/CapexSyncModal';
 import CapexNotesModal from './CapexNotesModal';
-import { capexNotesOutOfDate, wantsInvestedTag } from '../../utils/ynabCapexNotes';
+import { useCapexCoverage } from './useCapexCoverage';
 import { useCapexSync } from '../YnabImport/useCapexSync';
 import { isToolGoal } from '../../utils/toolGoals';
 import GoalEditor from '../WealthPlan/GoalEditor';
@@ -42,9 +41,7 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
         ynabConfig,
         getYnabGoalAllocations,
         ynabGoalAllocations,
-        transactions,
         effectiveAssetSettings,
-        marketData,
         virtualBonds,
         listYnabCategoryGroups,
         setYnabGoalsGroup,
@@ -72,15 +69,9 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
     // An allocation pinned to an asset of a goal-matching portfolio is a
     // target, not money set aside: what it actually covers is its share of
     // what the asset holds today (the asset's goals are funded pro rata).
-    const pinnedCoverage = useMemo(() => pinnedAllocationCoverage({
-        portfolios,
-        transactions,
-        assetSettings: effectiveAssetSettings,
-        marketData,
-        allocations: ynabGoalAllocations,
-        goals: ynabGoals,
-        virtualBonds,
-    }), [portfolios, transactions, effectiveAssetSettings, marketData, ynabGoalAllocations, ynabGoals, virtualBonds]);
+    // `outOfDate`: categories whose [PRB] line, [Invested] postfix or target YNAB
+    // does not have in line yet.
+    const { pinnedCoverage, outOfDate: notesOutOfDate } = useCapexCoverage();
 
     const coveredBy = (a: YnabGoalAllocation) => pinnedCoverage.get(a.id) ?? a.amount;
     const isPinned = (a: YnabGoalAllocation) => pinnedCoverage.has(a.id);
@@ -195,14 +186,6 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
 
     const unlinked = rows.filter(r => isToolGoal(r.goal) && !r.goal.archived);
 
-    // Targets set in the tool that the YNAB notes do not carry yet, and names
-    // whose "[Invested]" postfix no longer says how the capex is held.
-    const tagOf = useMemo(() => {
-        const wants = new Map(rows.map(r => [r.goal.id, wantsInvestedTag(r)]));
-        return (goalId: string) => wants.get(goalId) ?? false;
-    }, [rows]);
-    const notesOutOfDate = useMemo(() => capexNotesOutOfDate(ynabGoals, tagOf), [ynabGoals, tagOf]);
-
     const totals = useMemo(() => {
         const active = rows.filter(r => !r.goal.archived);
         const target = active.reduce((s, r) => s + r.target, 0);
@@ -302,7 +285,7 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
             {notesOutOfDate.length > 0 && ynabConfig?.goalsGroupId && (
                 <div className="ygl-writeback">
                     <span>
-                        <strong>YNAB capex categories out of date</strong> · {notesOutOfDate.length} capex categor{notesOutOfDate.length === 1 ? 'y' : 'ies'} to update in YNAB: the [PRB] target line in the note, or the [Invested] postfix on the name
+                        <strong>YNAB capex categories out of date</strong> · {notesOutOfDate.length} capex categor{notesOutOfDate.length === 1 ? 'y' : 'ies'} to update in YNAB: the target (what is left to set aside, net of what is invested), the [PRB] line in the note, or the [Invested] postfix on the name
                     </span>
                     <button type="button" className="btn btn-primary btn-sm" onClick={() => setNotesOpen(true)}>Update YNAB…</button>
                 </div>
@@ -466,7 +449,7 @@ const YnabGoalsView: React.FC<Props> = ({ embedded }) => {
                 ))}
             </div>
 
-            {notesOpen && <CapexNotesModal tagOf={tagOf} onClose={() => setNotesOpen(false)} />}
+            {notesOpen && <CapexNotesModal onClose={() => setNotesOpen(false)} />}
 
             {syncFocus !== undefined && (
                 <CapexSyncModal

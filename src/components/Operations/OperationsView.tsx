@@ -73,7 +73,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
     const currencyIso = ynabConfig?.currencyIso || 'EUR';
     const fmt = (v: number) => formatCurrencyExact(v, currencyIso);
     const [now, setNow] = useState(() => new Date());
-    const { detected, investable, todos, priceTickers, heldTickers, tagOf, tracking, ladder, investment, writebackInUse, reserveAllocatedCash } = useOperationsTodos(now);
+    const { detected, investable, todos, priceTickers, heldTickers, tracking, ladder, investment, writebackInUse, reserveAllocatedCash } = useOperationsTodos(now);
 
     const snoozed = operations.filter(r => r.status === 'snoozed' && r.until && new Date(r.until) > now);
     const history = operations.filter(r => r.status === 'done');
@@ -484,7 +484,7 @@ const OperationsView: React.FC<Props> = ({ onNavigate }) => {
             {active?.kind === 'pac' && activePlan && active.dueDate && (
                 <PacConfirmModal plan={activePlan} dueDate={active.dueDate} onClose={closeAndSettle} />
             )}
-            {active?.kind === 'capex-notes' && <CapexNotesModal tagOf={tagOf} onClose={closeAndSettle} />}
+            {active?.kind === 'capex-notes' && <CapexNotesModal onClose={closeAndSettle} />}
             {active?.kind === 'capex-bond' && activeGoal && (() => {
                 const m = capexBondMatch(activeGoal, ynabGoalAllocations, effectiveAssetSettings, virtualBonds, ladder.goals.get(activeGoal.id),
                     { portfolioIds: capexBondPortfolioIds(portfolios, roles), horizonYears, now });

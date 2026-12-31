@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useMemo, useEffect, useState, useRef } from 'react';
 import { calculateAssets, isGroupKey, isCashTicker, isVirtualBondTicker } from '../utils/portfolioCalculations';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import type { Transaction, Asset, AssetClass, PortfolioSummary, AssetSubClass, Portfolio, AllocationGroup, AssetDefinition, Broker, MacroAllocation, GoalAllocation, AssetAllocationSettings, PortfolioTargetConfig, LiquidityTargetConfig, Goal, YnabConfig, YnabCategory, YnabCategoryMapping, YnabMappingTarget, YnabFundingSettings, YnabCategoryGroupSummary, YnabGoal, SinkingCycle, YnabGoalAllocation, YnabGoalSyncCandidate, YnabMacroCategory, YnabMacroMappings, YnabDecisionHorizon, YnabLinkedCategory, YnabMonthSnapshot, YnabSpendingHistoryByBudget, PriceHistoryMap, PricePoint, VirtualBond, FreeCommissionPeriod, PlannedForecastExpense, AssetScope, HomeChartMode, Person, YnabAccountMapping, YnabAccountMappings, BrokerCashHistory, YnabBudgetRef, BrokerLiquiditySyncRow, BrokerAccrual, PacPlan, PacExecution, PriceSource, GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabGoalQuote, OperationRecord, SecurityBufferSettings, WealthPlanSettings } from '../types';
+import type { Transaction, Asset, AssetClass, PortfolioSummary, AssetSubClass, Portfolio, AllocationGroup, AssetDefinition, Broker, MacroAllocation, GoalAllocation, AssetAllocationSettings, PortfolioTargetConfig, LiquidityTargetConfig, Goal, YnabConfig, YnabCategory, YnabCategoryMapping, YnabMappingTarget, YnabFundingSettings, YnabCategoryGroupSummary, YnabGoal, SinkingCycle, YnabGoalAllocation, YnabGoalSyncCandidate, YnabMacroCategory, YnabMacroMappings, YnabDecisionHorizon, YnabLinkedCategory, YnabMonthSnapshot, YnabSpendingHistoryByBudget, PriceHistoryMap, PricePoint, VirtualBond, FreeCommissionPeriod, PlannedForecastExpense, AssetScope, HomeChartMode, Person, YnabAccountMapping, YnabAccountMappings, BrokerCashHistory, YnabBudgetRef, BrokerLiquiditySyncRow, BrokerAccrual, PacPlan, PacExecution, PriceSource, GoalFlowPortfolioState, YnabTrackingConfig, YnabWriteLogEntry, YnabCategoryTarget, YnabCategoryTargetState, YnabGoalQuote, OperationRecord, SecurityBufferSettings, WealthPlanSettings } from '../types';
 import { getVirtualBondTicker, getVirtualBondId, DEFAULT_YNAB_FUNDING_SETTINGS, DEFAULT_SECURITY_BUFFER_SETTINGS, DEFAULT_WEALTH_PLAN_SETTINGS, EMPTY_YNAB_TRACKING_CONFIG } from '../types';
 import { normalizeYnabTrackingConfig, withEntry } from '../utils/ynabTrackingPlan';
 import { checkYnabGuardBudget, checkYnabWriteTarget } from '../utils/ynabWriteGuard';
@@ -26,6 +26,7 @@ import { parseGoalDescriptor, nativeGoalTarget } from '../utils/ynabGoalParser';
 import type { CapexNoteRow, FreshCapexCategory } from '../utils/ynabCapexNotes';
 import { addOperationRecord, normalizeOperations } from '../utils/operationsQueue';
 import { parsePrbLine, stripInvestedTag } from '../utils/ynabGoalParser';
+import { categoryTargetPatch, restoreTargetPatch, targetTaken } from '../utils/ynabCategoryTarget';
 import { buildPlannedForecastExpenses, isForecastableYnabGoal } from '../utils/plannedForecastExpenses';
 import { mergeYnabGoalsFromCandidates, resolveGoalTarget } from '../utils/ynabGoalSync';
 import { buildFundingCommit, isRegisterableOrder, roundCents } from '../utils/ynabFundingPlan';
@@ -226,9 +227,9 @@ interface PortfolioContextType {
      * cash earmarked to it at each broker by what was spent there.
      */
     consumePortfolioCash: (portfolioId: string, spentByBroker: Record<string, number>) => void;
-    /** The capex categories' notes and names, read now from YNAB (by id). */
+    /** The capex categories' notes, names and targets, read now from YNAB (by id). */
     readCapexNotes: () => Promise<{ ok: boolean; notes?: Map<string, FreshCapexCategory>; error?: string }>;
-    /** Writes the capex [PRB] note lines and [Invested] postfixes, one log entry for all of them. */
+    /** Writes the capex [PRB] note lines, [Invested] postfixes and YNAB targets, one log entry for all of them. */
     writeCapexNotes: (rows: CapexNoteRow[]) => Promise<{ ok: boolean; written: number; error?: string }>;
     ynabWriting: boolean;
     // YNAB Goals (entità separata dai Goal manuali)
@@ -3579,12 +3580,16 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const recordOperation: PortfolioContextType['recordOperation'] = record =>
         setOperations(prev => addOperationRecord(normalizeOperations(prev), { ...record, id: crypto.randomUUID(), at: record.at ?? new Date().toISOString() }));
 
+    const capexTargetState = (c: YnabCategory): YnabCategoryTargetState => ({
+        target: c.target ?? null, balance: milliunitsToEur(c.balanceMilliunits), assigned: milliunitsToEur(c.budgetedMilliunits ?? 0),
+    });
+
     const readCapexNotes: PortfolioContextType['readCapexNotes'] = async () => {
         if (!ynabConfig?.apiKey || !ynabConfig.budgetId) return { ok: false, error: 'YNAB not configured.' };
         if (!ynabConfig.goalsGroupId) return { ok: false, error: 'Select the Planned Capex category group first.' };
         const res = await ynabGetGoalCategories(ynabConfig.apiKey, ynabConfig.budgetId, ynabConfig.goalsGroupId);
         if (!res.success || !res.data) return { ok: false, error: res.error || 'Failed to fetch capex categories.' };
-        const notes = new Map<string, FreshCapexCategory>(res.data.map(c => [c.id, { note: c.note ?? null, rawName: c.rawName ?? c.name }]));
+        const notes = new Map<string, FreshCapexCategory>(res.data.map(c => [c.id, { note: c.note ?? null, rawName: c.rawName ?? c.name, targetState: capexTargetState(c) }]));
         // What YNAB already has needs no write: the stored state catches up
         // with it — the name always, the note when its [PRB] line is in line
         // with the target (a line edited in YNAB stays one until the sync).
@@ -3593,6 +3598,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             if (!c) return g;
             const next: YnabGoal = { ...g };
             if (stripInvestedTag(c.rawName).tagged) next.ynabInvestedTag = true; else delete next.ynabInvestedTag;
+            next.ynabTargetState = c.targetState;
             const prb = parsePrbLine(c.note);
             if (prb && prb.amount === (g.targetAmount ?? null) && prb.date === (g.targetDate?.slice(0, 10) ?? null)) next.ynabNote = c.note ?? undefined;
             return next;
@@ -3602,7 +3608,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     // What each written capex now has in YNAB, kept on the goal: the next
     // comparison starts from it.
-    type CapexState = { note?: string | null; rawName?: string };
+    type CapexState = { note?: string | null; rawName?: string; target?: YnabCategoryTarget | null };
     const storeCapexState = (written: Map<string, CapexState>, targetSource?: YnabGoal['targetSource']) =>
         setYnabGoals(prev => prev.map(g => {
             const w = written.get(g.id);
@@ -3614,6 +3620,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
             if (w.rawName !== undefined) {
                 if (stripInvestedTag(w.rawName).tagged) next.ynabInvestedTag = true; else delete next.ynabInvestedTag;
+            }
+            if (w.target !== undefined) {
+                next.ynabTargetState = { balance: g.cashCoverage, assigned: 0, ...g.ynabTargetState, target: w.target };
+                if (w.target?.type === 'MF') next.ynabMonthlyFunding = w.target.amount; else delete next.ynabMonthlyFunding;
             }
             return next;
         }));
@@ -3629,7 +3639,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const stamp = new Date().toISOString();
         let entry: YnabWriteLogEntry = {
             id: crypto.randomUUID(), kind: 'note', budgetId, brokerId: '',
-            label: `Capex notes and names (${toWrite.length})`, date: stamp.slice(0, 10), createdAt: stamp, updatedAt: stamp,
+            label: `Capex categories (${toWrite.length})`, date: stamp.slice(0, 10), createdAt: stamp, updatedAt: stamp,
             status: 'pending', createdAccounts: [], transactions: [], notes: [],
         };
         recordWrite(entry);
@@ -3638,14 +3648,28 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         let error: string | undefined;
         try {
             for (const r of toWrite) {
-                const patch = { ...(r.after !== null ? { note: r.after } : {}), ...(r.nameAfter !== null ? { name: r.nameAfter } : {}) };
+                const before = r.targetBefore?.target ?? null;
+                const patch = {
+                    ...(r.after !== null ? { note: r.after } : {}), ...(r.nameAfter !== null ? { name: r.nameAfter } : {}),
+                    ...(r.targetAfter ? categoryTargetPatch(before, r.targetAfter) : {}),
+                };
                 const res = await ynabUpdateCategory(apiKey, budgetId, r.goalId, patch);
                 if (!res.success) { error = `${r.name}: ${res.error ?? 'the write failed.'}`; break; }
+                // YNAB decides how a target repeats: a total it made monthly would
+                // ask for the whole capex every month, so it is put back at once.
+                let target = r.targetAfter ? res.data?.target ?? null : undefined;
+                let targetWritten = !!r.targetAfter;
+                if (r.targetAfter && !targetTaken(r.targetAfter, target ?? null)) {
+                    const undo = await ynabUpdateCategory(apiKey, budgetId, r.goalId, restoreTargetPatch(before, r.targetAfter));
+                    if (undo.success) { target = undo.data?.target ?? null; targetWritten = false; }
+                    error = `${r.name}: YNAB did not take the target as a single amount by its date. ${undo.success ? 'It is back as it was' : 'It could not be put back: check it in YNAB'}.${before ? '' : ' Set a target with a due date there once, then sync.'}`;
+                }
                 // The name is kept even when left as it is: YNAB has it so. The
                 // note only when written: an edit made in YNAB stays one.
                 written.set(r.goalId, {
                     ...(r.after !== null ? { note: res.data?.note ?? r.after } : {}),
                     rawName: res.data?.name ?? r.nameAfter ?? r.nameBefore,
+                    ...(target !== undefined ? { target } : {}),
                 });
                 entry = {
                     ...entry, updatedAt: new Date().toISOString(),
@@ -3653,9 +3677,11 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                         categoryId: r.goalId, categoryName: r.name,
                         ...(r.after !== null ? { previousNote: r.before, note: r.after } : {}),
                         ...(r.nameAfter !== null ? { previousName: r.nameBefore, name: r.nameAfter } : {}),
+                        ...(targetWritten ? { previousTarget: before, target: r.targetAfter! } : {}),
                     }],
                 };
                 recordWrite(entry);
+                if (error) break;
             }
         } finally {
             entry = { ...entry, updatedAt: new Date().toISOString(), status: error ? 'failed' : 'applied', ...(error ? { error } : {}) };
@@ -3667,7 +3693,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { ok: !error, written: written.size, error };
     };
 
-    // Puts back the notes and names a 'note' entry replaced, newest first.
+    // Puts back the notes, names and targets a 'note' entry replaced, newest first.
     const rollbackCapexNotes = async (entry: YnabWriteLogEntry) => {
         if (!ynabConfig?.apiKey) return { ok: false, error: 'YNAB not configured.' };
         const guard = checkYnabGuardBudget(ynabTrackingConfig, entry.budgetId);
@@ -3680,12 +3706,14 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const patch = {
                 ...(n.note !== undefined ? { note: n.previousNote ?? '' } : {}),
                 ...(n.name !== undefined && n.previousName ? { name: n.previousName } : {}),
+                ...(n.target ? restoreTargetPatch(n.previousTarget ?? null, n.target) : {}),
             };
             const res = await ynabUpdateCategory(ynabConfig.apiKey, entry.budgetId, n.categoryId, patch);
             if (!res.success) { error = `${n.categoryName}: ${res.error ?? 'the write failed.'}`; break; }
             restored.set(n.categoryId, {
                 ...(n.note !== undefined ? { note: n.previousNote ?? null } : {}),
                 ...(n.name !== undefined && n.previousName ? { rawName: n.previousName } : {}),
+                ...(n.target ? { target: res.data?.target ?? null } : {}),
             });
             remaining.pop();
         }
@@ -4111,6 +4139,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                     parsedName: parsed.name ?? cat.name,
                     rawNote: cat.note ?? null,
                     investedTag: !!cat.rawName,
+                    targetState: capexTargetState(cat),
                     parsedAmount: resolved.amount,
                     parsedDate: resolved.date,
                     amountSource: resolved.amountSource,

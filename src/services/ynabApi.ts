@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { stripInvestedTag } from '../utils/ynabGoalParser';
-import type { YnabCategory, YnabCategoryGroupSummary, YnabMonthSnapshot, YnabMonthCategorySnapshot } from '../types';
+import { readCategoryTarget, type CategoryTargetPatch } from '../utils/ynabCategoryTarget';
+import type { YnabCategory, YnabCategoryTarget, YnabCategoryGroupSummary, YnabMonthSnapshot, YnabMonthCategorySnapshot } from '../types';
 
 const YNAB_BASE = 'https://api.ynab.com/v1';
 
@@ -271,9 +272,8 @@ export async function getGoalCategories(
                 note: typeof c.note === 'string' && c.note.length > 0 ? c.note : undefined,
                 goalType: typeof c.goal_type === 'string' && c.goal_type.length > 0 ? c.goal_type : undefined,
                 goalTargetMilliunits: typeof c.goal_target === 'number' ? c.goal_target : undefined,
-                goalTargetMonth: typeof c.goal_target_month === 'string' && c.goal_target_month.length > 0
-                    ? c.goal_target_month
-                    : undefined,
+                goalTargetMonth: readCategoryTarget(c)?.date,
+                target: readCategoryTarget(c),
                 goalCadence: typeof c.goal_cadence === 'number' ? c.goal_cadence : undefined,
                 activityMilliunits: typeof monthSnap?.activity === 'number'
                     ? monthSnap.activity
@@ -571,15 +571,15 @@ export async function updateTransaction(
     }
 }
 
-// Rewrites a capex category's note (the [PRB] line) and/or its name (the
-// [Invested] postfix). Only those fields are sent: YNAB's own goal fields are
-// left as they are.
+// Rewrites a capex category's note (the [PRB] line), its name (the [Invested]
+// postfix) and/or its target. Only the fields that change are sent. The target
+// comes back as YNAB saved it: it decides its type and how it repeats.
 export async function updateCategory(
     apiKey: string,
     budgetId: string,
     categoryId: string,
-    patch: { note?: string; name?: string },
-): Promise<YnabApiResult<{ note: string | null; name: string | null }>> {
+    patch: { note?: string; name?: string } & CategoryTargetPatch,
+): Promise<YnabApiResult<{ note: string | null; name: string | null; target: YnabCategoryTarget | null }>> {
     try {
         const response = await axios.patch(
             `${YNAB_BASE}/budgets/${encodeURIComponent(budgetId)}/categories/${encodeURIComponent(categoryId)}`,
@@ -587,7 +587,7 @@ export async function updateCategory(
             { headers: { Authorization: `Bearer ${apiKey}` } },
         );
         const saved = response.data?.data?.category;
-        return { success: true, data: { note: saved?.note ?? patch.note ?? null, name: saved?.name ?? patch.name ?? null } };
+        return { success: true, data: { note: saved?.note ?? patch.note ?? null, name: saved?.name ?? patch.name ?? null, target: readCategoryTarget(saved ?? {}) } };
     } catch (e) {
         return { success: false, error: mapError(e) };
     }
